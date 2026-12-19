@@ -1,0 +1,1356 @@
+# v7 (dev02 r2): ใต้สะพานสว่างขึ้น (ไฟเติมแทนแสงสะท้อนพื้น) / เสาตอม่อตาม Street View หัวบานโค้ง / TYREPLUS หน้าร้านเปิด+ป้ายตัวหนังสือ /
+#     ป้อมตำรวจขาว / คันหินโค้งเรียบ / ลานโกดังหลังคาโค้ง / ถนนยาวพ้นสายตา / ผนังไม่เป็นลายไม้ — ทุกแผ่นป้ายภาพชื่อขึ้นต้น SIGN_
+# v6 (dev02): ปรับรายละเอียดรอง ตึกแถวฝั่งซ้าย / ฝั่งตรงข้ามใต้สะพาน / ทางเท้า ตาม Street View — ผังถนนและไฟจราจรเท่า v5g
+# PIM Safety Challenge — ฉากด่าน 1: ถนนแจ้งวัฒนะ จุดกลับรถหน้าป้อมตำรวจ (แยกซอย 32 / ทางเข้าเมืองทอง)
+# สร้างฉากทั้งหมดด้วยสคริปต์ แล้วเรนเดอร์ภาพตัวอย่างจากมุมคนขี่
+# พิกัด Blender: X = ขวา, Y = ไปข้างหน้า (ทิศที่ผู้เล่นขับ), Z = ขึ้น   เส้นหยุดรถฝั่งเรา = Y 0
+import bpy, bmesh, math, os, random, sys, time
+from mathutils import Vector, Euler, Matrix
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ARGS = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+OPT = dict(a.split('=', 1) for a in ARGS if '=' in a)
+SAMPLES = int(OPT.get('samples', 128))
+SHOTS = OPT.get('shots', 'all')
+RES = int(OPT.get('res', 1280))
+random.seed(7)
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc = bpy.context.scene
+sc.unit_settings.system = 'METRIC'
+
+# ---------------- render ----------------
+sc.render.engine = 'CYCLES'
+prefs = bpy.context.preferences.addons['cycles'].preferences
+try:
+    prefs.compute_device_type = 'OPTIX'
+    prefs.refresh_devices()
+    for d in prefs.devices:
+        d.use = d.type == 'OPTIX'
+    sc.cycles.device = 'GPU'
+except Exception as e:
+    print('GPU not available', e)
+sc.cycles.samples = SAMPLES
+sc.cycles.use_denoising = True
+sc.cycles.max_bounces = 12
+sc.cycles.diffuse_bounces = 8
+sc.cycles.glossy_bounces = 4
+sc.render.resolution_x = RES
+sc.render.resolution_y = int(RES * (3 / 4 if OPT.get('aspect', '16:9') == '4:3' else 9 / 16))
+sc.view_settings.view_transform = 'AgX'
+sc.view_settings.look = 'AgX - Base Contrast'
+sc.view_settings.exposure = 0.0
+
+# ---------------- world / sun ----------------
+w = bpy.data.worlds.new('World'); sc.world = w; w.use_nodes = True
+nt = w.node_tree; nt.nodes.clear()
+tc = nt.nodes.new('ShaderNodeTexCoord'); mp = nt.nodes.new('ShaderNodeMapping')
+mp.inputs['Rotation'].default_value = (0, 0, math.radians(110))
+env = nt.nodes.new('ShaderNodeTexEnvironment'); env.image = bpy.data.images.load(os.path.join(HERE, 'sky_2k.hdr'))
+bg = nt.nodes.new('ShaderNodeBackground'); bg.inputs[1].default_value = 0.9
+out = nt.nodes.new('ShaderNodeOutputWorld')
+nt.links.new(tc.outputs['Generated'], mp.inputs[0]); nt.links.new(mp.outputs[0], env.inputs[0])
+nt.links.new(env.outputs[0], bg.inputs[0]); nt.links.new(bg.outputs[0], out.inputs[0])
+sun = bpy.data.objects.new('Sun', bpy.data.lights.new('Sun', 'SUN')); sc.collection.objects.link(sun)
+sun.data.energy = 4.2; sun.data.angle = math.radians(1.2); sun.data.color = (1.0, 0.95, 0.88)
+# แดดช่วงสาย มาจากด้านหน้าซ้าย เงาทอดเข้าหาผู้ขับ (ตามภาพ Storyboard)
+sun.rotation_euler = Euler((math.radians(30), 0, math.radians(110)))
+
+# ---------------- materials ----------------
+TEX = OPT.get('tex', os.path.dirname(HERE))  # texture ph_*_2k.jpg อยู่ในโฟลเดอร์ Downloads
+_img_cache = {}
+def img(path, noncolor=False):
+    key = (path, noncolor)
+    if key not in _img_cache:
+        im = bpy.data.images.load(path, check_existing=True)
+        if noncolor:
+            im.colorspace_settings.name = 'Non-Color'
+        _img_cache[key] = im
+    return _img_cache[key]
+
+def pbr(name, tex, scale=1.0, tint=(1, 1, 1, 1), rough_mul=1.0, bump=1.0, box=True, var=0.0, fb=None):
+    """วัสดุ PBR จาก Poly Haven (box projection ตามพิกัดโลก ไม่ต้องคลี่ UV) scale = เมตรต่อ 1 รอบลาย"""
+    m = bpy.data.materials.new(name); m.use_nodes = True
+    n = m.node_tree.nodes; l = m.node_tree.links
+    b = n['Principled BSDF']
+    co = n.new('ShaderNodeTexCoord'); mp = n.new('ShaderNodeMapping')
+    mp.inputs['Scale'].default_value = (1 / scale, 1 / scale, 1 / scale)
+    l.new(co.outputs['Object' if not box else 'Object'], mp.inputs[0])
+    def t(kind, noncolor):
+        p = os.path.join(TEX, f'ph_{tex}_{kind}_2k.jpg')
+        if not os.path.exists(p):
+            return None
+        tn = n.new('ShaderNodeTexImage'); tn.image = img(p, noncolor)
+        if box:
+            tn.projection = 'BOX'; tn.projection_blend = 0.25
+        l.new(mp.outputs[0], tn.inputs[0])
+        return tn
+    d = t('diff', False); r = t('rough', True); nn = t('nor', True)
+    col = d.outputs[0] if d else None
+    if col is not None:
+        mix = n.new('ShaderNodeMix'); mix.data_type = 'RGBA'; mix.blend_type = 'MULTIPLY'
+        mix.inputs[0].default_value = 1.0; l.new(col, mix.inputs[6]); mix.inputs[7].default_value = tint
+        col = mix.outputs[2]
+        if var > 0:  # ความต่างของสีแบบสุ่มตามตำแหน่ง (กันลายซ้ำ)
+            no = n.new('ShaderNodeTexNoise'); no.inputs['Scale'].default_value = 0.08; l.new(co.outputs['Object'], no.inputs[0])
+            mx2 = n.new('ShaderNodeMix'); mx2.data_type = 'RGBA'; mx2.blend_type = 'OVERLAY'
+            mx2.inputs[0].default_value = var; l.new(col, mx2.inputs[6]); l.new(no.outputs['Color'], mx2.inputs[7]); col = mx2.outputs[2]
+        l.new(col, b.inputs['Base Color'])
+    else:  # ไม่มีไฟล์ texture (เครื่องพรีวิว) ใช้สีเฉลี่ยของวัสดุจริงแทน
+        b.inputs['Base Color'].default_value = fb if fb else tint
+        b.inputs['Roughness'].default_value = 0.8
+    if r:
+        mr = n.new('ShaderNodeMath'); mr.operation = 'MULTIPLY'; mr.inputs[1].default_value = rough_mul
+        l.new(r.outputs[0], mr.inputs[0]); l.new(mr.outputs[0], b.inputs['Roughness'])
+    if nn:
+        nm = n.new('ShaderNodeNormalMap'); nm.inputs['Strength'].default_value = bump
+        l.new(nn.outputs[0], nm.inputs['Color']); l.new(nm.outputs[0], b.inputs['Normal'])
+    return m
+
+def flat(name, col, rough=0.5, metal=0.0, emit=0.0, alpha=1.0, trans=0.0):
+    m = bpy.data.materials.new(name); m.use_nodes = True
+    b = m.node_tree.nodes['Principled BSDF']
+    b.inputs['Base Color'].default_value = col
+    b.inputs['Roughness'].default_value = rough
+    b.inputs['Metallic'].default_value = metal
+    if emit:
+        b.inputs['Emission Color'].default_value = col; b.inputs['Emission Strength'].default_value = emit
+    if trans:
+        b.inputs['Transmission Weight'].default_value = trans
+    if alpha < 1:
+        b.inputs['Alpha'].default_value = alpha
+    return m
+
+M = {
+    'asphalt': pbr('asphalt', 'asphalt_02', 4.0, (1.0, 1.0, 1.0, 1), 1.0, 0.6, var=0.25, fb=(0.16, 0.16, 0.17, 1)),
+    'conc': pbr('conc', 'concrete_wall_004', 3.0, (0.95, 0.94, 0.92, 1), 1.0, 0.8, var=0.3, fb=(0.42, 0.41, 0.39, 1)),
+    'deckc': pbr('deckc', 'concrete_wall_004', 3.0, (1.4, 1.39, 1.35, 1), 1.0, 0.6, var=0.12, fb=(0.6, 0.59, 0.56, 1)),
+    'pierc': pbr('pierc', 'concrete_wall_004', 3.0, (1.5, 1.49, 1.45, 1), 1.0, 0.6, var=0.1, fb=(0.66, 0.65, 0.62, 1)),
+    'pave': pbr('pave', 'patterned_paving', 1.6, (0.9, 0.86, 0.8, 1), 1.0, 1.0, fb=(0.4, 0.38, 0.35, 1)),
+    'plaster': pbr('plaster', 'plastered_wall_02', 3.0, (1, 1, 1, 1), 1.0, 0.6, fb=(0.55, 0.5, 0.44, 1)),
+    'whitepl': pbr('whitepl', 'white_plaster_02', 3.0, (1, 1, 1, 1), 1.0, 0.6, fb=(0.7, 0.7, 0.68, 1)),
+    'bconc': pbr('bconc', 'brushed_concrete', 2.0, (0.9, 0.9, 0.9, 1), 1.0, 0.6, fb=(0.45, 0.45, 0.43, 1)),
+    'yard': pbr('yard', 'concrete_floor_02', 4.0, (0.85, 0.85, 0.85, 1), 1.0, 0.5, fb=(0.42, 0.41, 0.39, 1)),
+    'iron': pbr('iron', 'corrugated_iron_02', 2.0, (1, 1, 1, 1), 1.0, 1.0, fb=(0.42, 0.44, 0.46, 1)),
+    'rust': pbr('rust', 'rusty_metal_02', 2.0, (1, 1, 1, 1), 1.0, 1.0, fb=(0.35, 0.22, 0.14, 1)),
+    'white': flat('paint_white', (0.86, 0.86, 0.83, 1), 0.55),
+    'yellow': flat('paint_yellow', (0.86, 0.62, 0.08, 1), 0.55),
+    'red': flat('paint_red', (0.55, 0.08, 0.06, 1), 0.6),
+    'black': flat('paint_black', (0.03, 0.03, 0.03, 1), 0.5),
+    'glass': flat('glass', (0.06, 0.08, 0.1, 1), 0.05, 0.0),
+    'glass2': flat('glass_light', (0.35, 0.45, 0.5, 1), 0.08, 0.0),
+    'steel': flat('steel', (0.55, 0.56, 0.58, 1), 0.35, 1.0),
+    'dark': flat('dark', (0.06, 0.06, 0.065, 1), 0.6),
+    'leaf': flat('leaf', (0.09, 0.22, 0.06, 1), 0.75),
+    'wire': flat('wire', (0.02, 0.02, 0.02, 1), 0.6),
+    'blue': flat('blue_band', (0.05, 0.18, 0.55, 1), 0.4),
+    'green_shop': flat('green_shop', (0.08, 0.45, 0.22, 1), 0.5),
+    'sig_off': flat('sig_off', (0.05, 0.05, 0.05, 1), 0.3),
+    'sig_green': flat('sig_green', (0.1, 1.0, 0.45, 1), 0.2, emit=12.0),
+    'sig_red': flat('sig_red', (1.0, 0.08, 0.05, 1), 0.2, emit=12.0),
+}
+for k, v in list(M.items()):
+    pass
+
+_GLB = {}
+_TPL = bpy.data.collections.new('glb_templates')   # ต้นแบบ glb/จักรยาน ไม่ได้ลิงก์เข้าฉาก = ไม่ถูกเรนเดอร์ (ลบทิ้งก่อนจบ)
+
+def obj_from_bm(name, bm, mat):
+    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
+    o = bpy.data.objects.new(name, me); sc.collection.objects.link(o)
+    if mat is not None:
+        o.data.materials.append(mat)
+    return o
+
+def box(name, x0, x1, y0, y1, z0, z1, mat, bevel=0.0):
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    for v in bm.verts:
+        v.co.x = x0 if v.co.x < 0 else x1
+        v.co.y = y0 if v.co.y < 0 else y1
+        v.co.z = z0 if v.co.z < 0 else z1
+    if bevel > 0:
+        bmesh.ops.bevel(bm, geom=list(bm.edges), offset=bevel, segments=2, affect='EDGES')
+    return obj_from_bm(name, bm, mat)
+
+def plane(name, x0, x1, y0, y1, z, mat):
+    bm = bmesh.new()
+    vs = [bm.verts.new((x0, y0, z)), bm.verts.new((x1, y0, z)), bm.verts.new((x1, y1, z)), bm.verts.new((x0, y1, z))]
+    bm.faces.new(vs)
+    return obj_from_bm(name, bm, mat)
+
+def join(objs, name):
+    if not objs:
+        return None
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+    bpy.ops.object.join()
+    objs[0].name = name
+    return objs[0]
+
+REAL = os.path.join(HERE, 'real')
+_real_mats = {}
+SIGN_OBJS = []   # v7: แผ่นป้ายภาพทั้งหมด (ชื่อขึ้นต้น SIGN_) ให้ export แยกออกจาก lightmap แล้วส่งเป็นแผ่น unlit textured
+def img_face(x, y0, y1, z0, z1, face, fname, name=None):
+    """แผ่นภาพป้ายตั้งฉากกับแกน X ที่ตำแหน่ง x หันไปทาง face (+1 = +X)  วัตถุแยก ชื่อ SIGN_<name>"""
+    if fname not in _real_mats:
+        m = bpy.data.materials.new('SIGN_' + fname); m.use_nodes = True
+        n = m.node_tree.nodes; b = n['Principled BSDF']
+        t = n.new('ShaderNodeTexImage'); p = os.path.join(REAL, fname)
+        if os.path.exists(p):
+            t.image = bpy.data.images.load(p); m.node_tree.links.new(t.outputs[0], b.inputs['Base Color'])
+            t.interpolation = 'Cubic'; t.extension = 'EXTEND'
+        else:
+            print('MISSING SIGN IMAGE', p)
+        b.inputs['Roughness'].default_value = 0.6
+        _real_mats[fname] = m
+    bm = bmesh.new(); uv = bm.loops.layers.uv.new()
+    if face < 0:
+        vs = [bm.verts.new((x, y1, z0)), bm.verts.new((x, y0, z0)), bm.verts.new((x, y0, z1)), bm.verts.new((x, y1, z1))]
+    else:
+        vs = [bm.verts.new((x, y0, z0)), bm.verts.new((x, y1, z0)), bm.verts.new((x, y1, z1)), bm.verts.new((x, y0, z1))]
+    f = bm.faces.new(vs)
+    for loop, (u, v) in zip(f.loops, ((0, 0), (1, 0), (1, 1), (0, 1))):
+        loop[uv].uv = (u, v)
+    o = obj_from_bm('SIGN_' + (name or os.path.splitext(fname)[0]), bm, _real_mats[fname])
+    SIGN_OBJS.append(o)
+    return o
+
+# ---------------- layout ----------------
+Y0, Y1 = -210.0, 150.0
+NARROW_Y = (-100.0, -80.0)          # ช่วงที่เกาะกลางเรียวเข้า (ต้นทางเหลือ 2 เลน)
+NAR_X = 0.9            # ช่วงถนนที่สร้าง
+# ผังตามสถานที่จริง (อ้างอิง Street View ต.ค./ธ.ค. 2025 และภาพดาวเทียม ใช้ดูเป็นแบบเท่านั้น)
+# ฝั่งเรา 3 เลน | เกาะกลางกว้างใต้ทางยกระดับ (มีช่องกลับรถ + ป้อมตำรวจจราจรปากเกร็ด) | ฝั่งตรงข้าม 3 เลน
+ROAD_L, MED_L, MED_R, ROAD_R = -7.5, 4.5, 14.0, 26.0
+SW = 4.0
+SW_L = 2.6                         # ทางเท้าฝั่งซ้ายแคบ (ตาม Street View)
+SOI_L = (-35.0, -27.0)               # ซอยแจ้งวัฒนะ-ปากเกร็ด 32 (ยืนยันจาก Street View: ~30 ม. ก่อนแยก)              # ซอยแจ้งวัฒนะ-ปากเกร็ด 32 (ซ้าย หลังจุดหยุดเล็กน้อย)
+SOI_R = (12.0, 24.0)               # ซอยฝั่งตรงข้าม ข้างร้านยาง (ไปเมืองทอง)
+UTURN = (12.0, 31.0)               # ช่องเปิดเกาะกลางสำหรับกลับรถ
+STOP_R = 34.0                      # เส้นหยุดฝั่งตรงข้าม
+
+# ถนนหลัก + ปากซอย
+plane('road', ROAD_L, ROAD_R, Y0, Y1, 0.0, M['asphalt'])
+plane('soi_l', -60, ROAD_L, SOI_L[0], SOI_L[1], 0.0, M['asphalt'])
+plane('soi_r', ROAD_R, 70, SOI_R[0], SOI_R[1], 0.0, M['asphalt'])
+
+# ทางเท้า + ขอบทางแดงขาว (ซ้าย) / ขาวดำ (เกาะกลาง)
+def tile_mat(name='sw_tiles', size=0.4):
+    """ทางเท้ากระเบื้องปูนสี่เหลี่ยม 40 ซม. สีเทา มีร่องยาแนว + คราบสกปรกเล็กน้อย"""
+    m = bpy.data.materials.new(name); m.use_nodes = True
+    n = m.node_tree.nodes; l = m.node_tree.links; b = n['Principled BSDF']
+    co = n.new('ShaderNodeTexCoord')
+    br = n.new('ShaderNodeTexBrick')
+    br.offset = 0.0; br.squash = 1.0
+    br.inputs['Scale'].default_value = 1.0 / size
+    br.inputs['Brick Width'].default_value = 1.0
+    br.inputs['Row Height'].default_value = 1.0
+    br.inputs['Mortar Size'].default_value = 0.012
+    br.inputs['Color1'].default_value = (0.40, 0.40, 0.38, 1)
+    br.inputs['Color2'].default_value = (0.46, 0.45, 0.43, 1)
+    br.inputs['Mortar'].default_value = (0.30, 0.29, 0.27, 1)
+    l.new(co.outputs['Object'], br.inputs['Vector'])
+    noi = n.new('ShaderNodeTexNoise'); noi.inputs['Scale'].default_value = 0.7; noi.inputs['Detail'].default_value = 6
+    l.new(co.outputs['Object'], noi.inputs['Vector'])
+    mix = n.new('ShaderNodeMix'); mix.data_type = 'RGBA'; mix.blend_type = 'MULTIPLY'; mix.inputs['Factor'].default_value = 0.35
+    l.new(br.outputs['Color'], mix.inputs[6]); l.new(noi.outputs['Color'], mix.inputs[7])
+    l.new(mix.outputs[2], b.inputs['Base Color'])
+    b.inputs['Roughness'].default_value = 0.85
+    bump = n.new('ShaderNodeBump'); bump.inputs['Strength'].default_value = 0.25
+    l.new(br.outputs['Fac'], bump.inputs['Height']); l.new(bump.outputs['Normal'], b.inputs['Normal'])
+    return m
+M['tiles'] = tile_mat()
+
+def sidewalk(x0, x1, y0, y1):
+    box('sidewalk', x0, x1, y0, y1, 0.0, 0.16, M['tiles'])
+
+def striped_curb(x0, x1, y0, y1, h, c1, c2, seg=1.0):
+    objs1, objs2 = [], []
+    y = y0; i = 0
+    while y < y1 - 1e-3:
+        ye = min(y1, y + seg)
+        (objs1 if i % 2 == 0 else objs2).append(box('curb', x0, x1, y, ye, 0.0, h, c1 if i % 2 == 0 else c2, bevel=0.015))
+        y = ye; i += 1
+    join(objs1, 'curb_a'); join(objs2, 'curb_b')
+
+DRIVE_L = (-6.0, 0.0)               # v6: ทางรถเข้าลานโรงเรือน (ขอบทางลดระดับ ตาม sv_left / sv_back)
+for (a, b) in [(Y0, SOI_L[0]), (SOI_L[1], DRIVE_L[0]), (DRIVE_L[1], Y1)]:
+    sidewalk(ROAD_L - SW_L, ROAD_L - 0.25, a, b)
+    striped_curb(ROAD_L - 0.25, ROAD_L, a, b, 0.2, M['red'], M['white'])
+# ทางลาดปูนหน้าประตูโรงเรือน
+bm = bmesh.new()
+vs = [bm.verts.new(c) for c in ((ROAD_L, DRIVE_L[0], 0.02), (ROAD_L, DRIVE_L[1], 0.02), (ROAD_L - SW_L, DRIVE_L[1], 0.16), (ROAD_L - SW_L, DRIVE_L[0], 0.16))]
+bm.faces.new(vs); obj_from_bm('driveway', bm, M['yard'])
+# ฝาท่อระบายน้ำปูนสี่เหลี่ยมบนทางเท้าซ้าย ห่างกันราว 10–12 ม. + หญ้าขึ้นตรงหัวมุมลาน (sv_back)
+DRAIN = flat('drain_cover', (0.20, 0.20, 0.20, 1), 0.85)
+for yy in range(-112, -14, 11):
+    if SOI_L[0] - 1 < yy < SOI_L[1] + 1:
+        continue
+    plane('drain', ROAD_L - 1.1, ROAD_L - 0.4, yy, yy + 0.9, 0.163, DRAIN)
+def weed_mat():
+    """หญ้าขึ้นแซมเป็นหย่อม เขียวหม่นปนดินฝุ่น (ไม่ใช่สนามหญ้าเรียบ)"""
+    m = bpy.data.materials.new('grass_weed'); m.use_nodes = True
+    n = m.node_tree.nodes; l = m.node_tree.links; b = n['Principled BSDF']
+    co = n.new('ShaderNodeTexCoord'); nz = n.new('ShaderNodeTexNoise'); nz.inputs['Scale'].default_value = 3.5; nz.inputs['Detail'].default_value = 10
+    l.new(co.outputs['Object'], nz.inputs[0])
+    rp = n.new('ShaderNodeValToRGB'); el = rp.color_ramp.elements
+    el[0].position = 0.42; el[0].color = (0.30, 0.28, 0.22, 1); el[1].position = 0.58; el[1].color = (0.10, 0.17, 0.05, 1)
+    l.new(nz.outputs['Fac'], rp.inputs[0]); l.new(rp.outputs[0], b.inputs['Base Color'])
+    bp = n.new('ShaderNodeBump'); bp.inputs['Strength'].default_value = 0.6; l.new(nz.outputs['Fac'], bp.inputs['Height']); l.new(bp.outputs['Normal'], b.inputs['Normal'])
+    b.inputs['Roughness'].default_value = 0.95
+    return m
+GRASS_T = weed_mat()
+for (gx0, gx1, gy0, gy1) in ((ROAD_L - 1.4, ROAD_L - 0.3, -11.8, -8.2), (ROAD_L - 2.4, ROAD_L - 1.2, -9.0, -6.6), (ROAD_L - 0.9, ROAD_L - 0.05, -6.3, -4.6)):
+    box('weeds', gx0, gx1, gy0, gy1, 0.0 if gy1 < -6.5 and gx1 > ROAD_L - 0.2 else 0.16, 0.2, GRASS_T)
+for (a, b) in [(Y0, SOI_R[0]), (SOI_R[1], Y1)]:
+    sidewalk(ROAD_R + 0.25, ROAD_R + SW, a, b)
+    striped_curb(ROAD_R, ROAD_R + 0.25, a, b, 0.2, M['red'], M['white'])
+box('median_wide', NAR_X + 0.25, MED_L + 0.3, Y0, NARROW_Y[0], 0.0, 0.25, M['bconc'])
+striped_curb(NAR_X, NAR_X + 0.25, Y0, NARROW_Y[0], 0.25, M['black'], M['white'])
+for k in range(8):
+    t0 = NARROW_Y[0] + k * 2.5; xk = NAR_X + (MED_L - NAR_X) * (k + 1) / 8
+    box('median_taper', xk, MED_L + 0.3, t0, t0 + 2.5, 0.0, 0.25, M['bconc'])
+    striped_curb(xk - 0.25, xk, t0, t0 + 2.5, 0.25, M['black'], M['white'])
+# เกาะกลาง (เว้นช่องกลับรถ) + กระถางต้นไม้
+for (a, b) in [(Y0, UTURN[0]), (UTURN[1], Y1)]:
+    box('median', MED_L + 0.25, MED_R - 0.25, a, b, 0.0, 0.25, M['bconc'])
+    striped_curb(MED_L, MED_L + 0.25, a, b, 0.25, M['black'], M['white'])
+    striped_curb(MED_R - 0.25, MED_R, a, b, 0.25, M['black'], M['white'])
+    pass
+
+# พุ่มไม้ในกระถาง
+def shrub(cx, cy, cz, r):
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=5, radius=r, location=(cx, cy, cz))
+    o = bpy.context.object
+    bpy.ops.object.shade_smooth()
+    tex = bpy.data.textures.new('shrubn', 'CLOUDS'); tex.noise_scale = 0.35
+    dm = o.modifiers.new('d', 'DISPLACE'); dm.texture = tex; dm.strength = r * 0.6
+    o.scale = (1, 1, 0.7)
+    o.data.materials.append(M['leaf'])
+    return o
+for (a, b) in [(Y0, UTURN[0]), (UTURN[1], Y1)]:
+    pass
+
+# ---------------- เส้นจราจร ----------------
+marks_w, marks_y = [], []
+def dash_line(x, y0, y1, dash=3.0, gap=6.0, wdt=0.15, mat='w'):
+    y = y0
+    while y < y1:
+        o = plane('mark', x - wdt / 2, x + wdt / 2, y, min(y + dash, y1), 0.006, None)
+        (marks_w if mat == 'w' else marks_y).append(o)
+        y += dash + gap
+# ฝั่งเรา (ซ้าย): เลนกว้าง 3.5 ม.
+# ช่วงต้นทาง (~150 ม. ก่อนแยก) ฝั่งเรามี 2 เลน เกาะกลางกว้างขึ้น ขอบเส้นสีส้ม (ตาม Street View)
+dash_line((ROAD_L + NAR_X) / 2, Y0, NARROW_Y[0] + 8, 3, 6)
+dash_line(NAR_X - 0.35, Y0, NARROW_Y[0], 400, 0, 0.14, 'y')
+for x in (-4.1, -0.7):
+    dash_line(x, NARROW_Y[1], -30, 3, 6)
+    dash_line(x, -30, -0.5, 30, 0)          # เส้นทึบก่อนถึงแยก
+for x in (17.8, 21.9):
+    dash_line(x, STOP_R + 0.5, STOP_R + 30, 30, 0)
+    dash_line(x, STOP_R + 30, Y1, 3, 6)
+dash_line(ROAD_L + 0.35, Y0, Y1, 400, 0, 0.12)           # ขอบทางขาว
+dash_line(ROAD_R - 0.35, Y0, Y1, 400, 0, 0.12)
+for x in (MED_L - 0.25, MED_R + 0.25):                    # เส้นเหลืองข้างเกาะกลาง
+    dash_line(x, NARROW_Y[1] if x < 5 else Y0, UTURN[0], 400, 0, 0.12, 'y'); dash_line(x, UTURN[1], Y1, 400, 0, 0.12, 'y')
+marks_w.append(plane('stop', ROAD_L + 0.3, MED_L - 0.3, -0.4, 0.0, 0.006, None))
+marks_w.append(plane('stop_r', MED_R + 0.3, ROAD_R - 0.3, STOP_R, STOP_R + 0.4, 0.006, None))
+for (ya, x0, x1) in [(1.2, ROAD_L + 0.4, MED_L - 0.4), (STOP_R - 4.6, MED_R + 0.4, ROAD_R - 0.4)]:
+    x = x0
+    while x < x1 - 0.4:                                   # ทางม้าลาย
+        marks_w.append(plane('zebra', x, x + 0.5, ya, ya + 3.6, 0.006, None)); x += 1.0
+# ลูกศรตรง/กลับรถบนพื้น (แบบง่าย)
+def arrow(cx, cy, uturn=False):
+    bm = bmesh.new()
+    pts = [(-0.18, 0), (0.18, 0), (0.18, 4.4), (0.6, 4.4), (0, 6.4), (-0.6, 4.4), (-0.18, 4.4)]
+    vs = [bm.verts.new((cx + px, cy + py, 0.007)) for px, py in pts]
+    bm.faces.new(vs)
+    return obj_from_bm('arrow', bm, None)
+for x in (-5.8, -2.4, 1.2):
+    marks_w.append(arrow(x, -14)); marks_w.append(arrow(x, -40))
+mw = join(marks_w, 'markings_white'); mw.data.materials.append(M['white'])
+my = join(marks_y, 'markings_yellow'); my.data.materials.append(M['yellow'])
+
+# ---------------- ทางยกระดับ ----------------
+DECK_X0, DECK_X1, DECK_Z = 2.5, 22.0, 8.2
+deck_parts = []
+deck_parts.append(box('deck_slab', DECK_X0, DECK_X1, Y0, Y1, DECK_Z + 0.9, DECK_Z + 1.25, M['deckc']))
+for gx in [DECK_X0 + 1.2 + 2.3 * k for k in range(int((DECK_X1 - DECK_X0 - 1.2) / 2.3) + 1)]:                       # คานใต้ทาง (ทรงตัว I แบบง่าย)
+    deck_parts.append(box('girder', gx - 0.35, gx + 0.35, Y0, Y1, DECK_Z, DECK_Z + 0.9, M['deckc']))
+    deck_parts.append(box('girder_f', gx - 0.55, gx + 0.55, Y0, Y1, DECK_Z - 0.12, DECK_Z + 0.08, M['deckc']))
+for x0, x1 in ((DECK_X0 - 0.2, DECK_X0 + 0.25), (DECK_X1 - 0.25, DECK_X1 + 0.2)):  # กำแพงกันตก
+    deck_parts.append(box('parapet', x0, x1, Y0, Y1, DECK_Z + 1.25, DECK_Z + 2.35, M['conc'], bevel=0.04))
+    deck_parts.append(box('parapet_lip', x0 - 0.1, x1 + 0.1, Y0, Y1, DECK_Z + 0.55, DECK_Z + 1.25, M['conc']))
+join(deck_parts, 'expressway')
+# v7: เสาตอม่อวางทีละต้นตาม Street View (ตารางหลักฐานใน qa/reports/dev02_r2.md) ไม่ใช้ระยะคงที่ 30 ม. ทั้งแนว
+#     'sv' = เห็นในภาพอ้างอิง / 'grid' = ไม่เห็นในภาพไหนเลย คงตามระยะ 30 ม. เดิม (รอโอห์มยืนยัน)
+PIER_X = 9.2
+PIERS = [(-188, 'sv_150'), (-166, 'sv_150'), (-128, 'sv_65'), (-98, 'sv_65'), (-68, 'sv_65r'), (-38, 'grid'), (-8, 'grid'),
+         (10, 'sv_uturn'), (34, 'sv_uturn+sv_forward'), (52, 'grid'), (82, 'sv_forward'), (112, 'sv_forward'), (142, 'grid')]
+CAP_X0, CAP_X1 = DECK_X0 + 0.5, DECK_X1 - 0.5
+def flared_pier(px, py, r=1.1, z0=0.25, zf=DECK_Z - 4.4, ztop=DECK_Z - 1.3, hy_top=1.05, n=56, rings=14):
+    """เสากลมต้นเดียว หัวบานโค้ง (trumpet) ต่อเนื่องเข้าคานหัวเสา — ตามรูปทรงใน sv_65r / sv_uturn"""
+    bm = bmesh.new(); prev = None
+    zs = [z0] + [zf + (ztop - zf) * k / (rings - 1) for k in range(rings)]
+    for zi, z in enumerate(zs):
+        t = 0.0 if zi == 0 else (z - zf) / (ztop - zf)
+        f = 1.0 - math.sqrt(max(0.0, 1.0 - t ** 1.6))          # โค้งแบบวงกลม (ชันขึ้นใกล้คาน)
+        hl = r + (px - CAP_X0 - r) * f; hr = r + (CAP_X1 - px - r) * f; hy = r + (hy_top - r) * t
+        ex = 2.0 + 6.0 * t ** 2                                    # หน้าตัดกลม -> เหลี่ยมมนที่หัวเสา
+        ring = []
+        for k in range(n):
+            a = 2 * math.pi * k / n; c, sn = math.cos(a), math.sin(a)
+            x = math.copysign(abs(c) ** (2 / ex), c) * (hr if c > 0 else hl)
+            y = math.copysign(abs(sn) ** (2 / ex), sn) * hy
+            ring.append(bm.verts.new((px + x, py + y, z)))
+        if prev:
+            for k in range(n):
+                bm.faces.new((prev[k], prev[(k + 1) % n], ring[(k + 1) % n], ring[k]))
+        prev = ring
+    o = obj_from_bm('pier', bm, M['pierc'])
+    for pl in o.data.polygons: pl.use_smooth = True
+    box('pier_cap', CAP_X0, CAP_X1, py - hy_top, py + hy_top, ztop - 0.02, DECK_Z - 0.12, M['pierc'], bevel=0.06)
+    return o
+for py, ev in PIERS:
+    flared_pier(PIER_X, py)
+
+# v7: ไฟเติมใต้สะพาน (แทนแสงสะท้อนจากพื้นถนน/ตึกที่ Cycles อบได้ไม่พอ) — เป็น Light ไม่ใช่ mesh จึงไม่ถูกรวมเข้า chunk
+#     ส่องขึ้นอย่างเดียว ไม่โดนพื้นถนน (พื้นใต้สะพานไม่สว่างเกิน) ปรับได้ด้วย bounce=<W/m2> (0 = ปิด)
+BOUNCE = float(OPT.get('bounce', 1.8))
+def fill_light(name, cx, cy, sx, sy, z, e, rot=(math.pi, 0, 0), spread=80):
+    L = bpy.data.lights.new(name, 'AREA'); L.shape = 'RECTANGLE'; L.size = sx; L.size_y = sy
+    L.energy = e * sx * sy; L.color = (1.0, 0.97, 0.92)
+    try: L.spread = math.radians(spread)
+    except Exception: pass
+    o = bpy.data.objects.new(name, L); sc.collection.objects.link(o); o.location = (cx, cy, z); o.rotation_euler = rot
+    for a in ('visible_camera', 'visible_glossy', 'visible_transmission'):
+        if hasattr(o, a): setattr(o, a, False)
+    return o
+if BOUNCE > 0:
+    for y in range(int(Y0) - 300, int(Y1) + 300, 40):
+        fill_light('FILL_under_deck', (DECK_X0 + DECK_X1) / 2, y + 20, DECK_X1 - DECK_X0 - 0.5, 40.0, 1.0, BOUNCE)
+    # เสา: ไฟเติมแนวนอนบางๆ จากสองฝั่งถนน (แทนแสงสะท้อนจากถนนที่โดนแดด)
+    for py, ev in PIERS:
+        for sx_, rz in ((PIER_X - 5.5, -math.pi / 2), (PIER_X + 5.5, math.pi / 2)):
+            fill_light('FILL_pier', sx_, py, 2.5, 4.5, 3.6, BOUNCE * 1.4, rot=(0, -math.pi / 2 if sx_ < PIER_X else math.pi / 2, 0), spread=60)
+
+# ---------------- ป้อมตำรวจใต้ทางยกระดับ (ช่องกลับรถ) ----------------
+def police_booth(cx, cy):
+    """v7 ป้อมตำรวจจราจรปากเกร็ด (sv_uturn): ตัวป้อมปูนขาว แถบกระจกสีเข้มรอบ วงกลมน้ำเงินเรียบ (ไม่ใช่ตราจริง) หลังคาลาดสีเข้ม"""
+    hx, hy = 2.3, 2.8
+    WB = flat('booth_white', (0.86, 0.86, 0.84, 1), 0.6)
+    GL = flat('booth_glass_dark', (0.03, 0.035, 0.045, 1), 0.15)
+    RF = flat('booth_roof_dark', (0.11, 0.12, 0.13, 1), 0.6)
+    box('booth_base', cx - hx - 0.2, cx + hx + 0.2, cy - hy - 0.2, cy + hy + 0.2, 0.0, 0.3, M['bconc'])
+    box('booth_body', cx - hx, cx + hx, cy - hy, cy + hy, 0.3, 3.2, WB)
+    box('booth_glass', cx - hx - 0.03, cx + hx + 0.03, cy - hy - 0.03, cy + hy + 0.03, 1.35, 2.85, GL)
+    box('booth_eave', cx - hx - 0.25, cx + hx + 0.25, cy - hy - 0.25, cy + hy + 0.25, 3.2, 3.35, WB)
+    # หลังคาปั้นหยาลาดสีเข้ม
+    bm = bmesh.new(); e = 0.45; z0, z1 = 3.35, 4.25
+    lo = [bm.verts.new(c) for c in ((cx - hx - e, cy - hy - e, z0), (cx + hx + e, cy - hy - e, z0), (cx + hx + e, cy + hy + e, z0), (cx - hx - e, cy + hy + e, z0))]
+    hi = [bm.verts.new(c) for c in ((cx - 0.5, cy - hy + 1.2, z1), (cx + 0.5, cy - hy + 1.2, z1), (cx + 0.5, cy + hy - 1.2, z1), (cx - 0.5, cy + hy - 1.2, z1))]
+    for k in range(4):
+        bm.faces.new((lo[k], lo[(k + 1) % 4], hi[(k + 1) % 4], hi[k]))
+    bm.faces.new(hi); bm.faces.new(lo[::-1])
+    obj_from_bm('booth_roof', bm, RF)
+    # วงกลมน้ำเงินบนแถบกระจก ด้านที่หันหาถนนฝั่งเรา (-X)
+    img_face(cx - hx - 0.06, cy - 0.55, cy + 0.55, 1.55, 2.65, -1, 'police_circle_v7.png', name='police_circle')
+police_booth(7.4, UTURN[1] + 3.6)
+
+# ---------------- เสาไฟจราจรแขนยื่น ----------------
+SIGNALS = []
+def signal(px, py, arm_to, face, head=None):  # face = +1 หันไป +Y, -1 หันไป -Y
+    SIGNALS.append({'px': px, 'py': py, 'arm_to': arm_to, 'face': face})
+    box('sig_pole', px - 0.13, px + 0.13, py - 0.13, py + 0.13, 0.0, 6.4, M['steel'], bevel=0.05)
+    x0, x1 = sorted((px, arm_to))
+    box('sig_arm', x0, x1, py - 0.08, py + 0.08, 6.0, 6.18, M['steel'])
+    for hx in (arm_to + (1.8 if arm_to < px else -1.8), (px + arm_to) / 2):
+        box('sig_head', hx - 0.22, hx + 0.22, py - 0.15, py + 0.15, 4.95, 5.95, head or M['dark'], bevel=0.03)
+        for k, mat in enumerate(('sig_off', 'sig_off', 'sig_green')):
+            z = 5.75 - k * 0.32
+            bpy.ops.mesh.primitive_cylinder_add(radius=0.11, depth=0.04, location=(hx, py - face * 0.16, z), rotation=(math.pi / 2, 0, 0))
+            bpy.context.object.data.materials.append(M[mat])
+# เสาไฟจราจรแขนยื่นอยู่เลยทางม้าลาย ฝั่งซ้าย (ตามภาพจริง)
+signal(ROAD_L - 0.8, 7.0, 3.0, -1)
+box('xsign_pole', ROAD_L - 1.3, ROAD_L - 1.22, 6.2, 6.28, 0, 2.6, M['steel'])
+box('xsign', ROAD_L - 1.3, ROAD_L - 1.24, 5.8, 6.7, 2.0, 2.9, flat('sign_blue', (0.05, 0.25, 0.65, 1), 0.4))
+signal(ROAD_R + 0.8, STOP_R + 1.0, MED_R + 1.0, 1)
+
+# ---------------- เสาไฟฟ้า + สายไฟ ----------------
+def concrete_pole(x, y, h=9.0):
+    bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.17, depth=h, location=(x, y, h / 2))
+    o = bpy.context.object; o.data.materials.append(M['conc'])
+    bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.object.mode_set(mode='OBJECT')
+    o.scale = (1, 1, 1)
+    # คอนสายไฟ
+    for z in (h - 0.4, h - 1.4):
+        box('xarm', x - 0.9, x + 0.9, y - 0.06, y + 0.06, z - 0.06, z + 0.06, M['conc'])
+    box('transformer', x + 0.2, x + 0.75, y - 0.3, y + 0.3, h - 3.4, h - 2.4, M['steel']) if random.random() < 0.3 else None
+    return [(x - 0.8, y, h - 0.35), (x - 0.3, y, h - 0.35), (x + 0.3, y, h - 0.35), (x + 0.8, y, h - 0.35),
+            (x - 0.7, y, h - 1.35), (x + 0.7, y, h - 1.35)]
+def wire(p0, p1, sag=0.6):
+    cu = bpy.data.curves.new('wire', 'CURVE'); cu.dimensions = '3D'; cu.bevel_depth = 0.012; cu.bevel_resolution = 1
+    sp = cu.splines.new('BEZIER'); sp.bezier_points.add(2)
+    a, b = Vector(p0), Vector(p1); m = (a + b) / 2 - Vector((0, 0, sag * 2))
+    for bp, co in zip(sp.bezier_points, (a, m, b)):
+        bp.co = co; bp.handle_left_type = bp.handle_right_type = 'AUTO'
+    o = bpy.data.objects.new('wire', cu); sc.collection.objects.link(o); o.data.materials.append(M['wire'])
+pole_y = list(range(-204, 150, 26))
+for side_x in (ROAD_L - 0.7, ROAD_R + 0.7):
+    prev = None
+    for py in pole_y:
+        if SOI_L[0] - 1 < py < SOI_L[1] + 1 and side_x < 0:
+            continue
+        if SOI_R[0] - 1 < py < SOI_R[1] + 1 and side_x > 0:
+            continue
+        pts = concrete_pole(side_x, py + random.uniform(-1, 1))
+        if prev:
+            for a, b in zip(prev, pts):
+                wire(a, b, random.uniform(0.35, 0.8))
+            for k in range(10 if side_x < 0 else 3):  # สายสื่อสารเพิ่มเติม (ระโยงระยาง)
+                a = Vector(prev[4]) + Vector((random.uniform(-0.35, 0.35), 0, -0.8 - k * 0.12))
+                b = Vector(pts[4]) + Vector((random.uniform(-0.35, 0.35), 0, -0.8 - k * 0.12))
+                wire(a, b, random.uniform(0.6, 1.2))
+        prev = pts
+
+# ก้อนสายไฟพันที่เสาฝั่งซ้าย (ช่วงตึกแถว)
+for py in pole_y:
+    if -115 < py < -20:
+        for k in range(3):
+            bpy.ops.mesh.primitive_uv_sphere_add(segments=10, ring_count=6, radius=random.uniform(0.35, 0.6),
+                location=(ROAD_L - 0.7 + random.uniform(-0.2, 0.2), py + random.uniform(-0.8, 0.8), random.uniform(5.2, 7.2)))
+            o = bpy.context.object; o.scale = (0.6, 1.6, 0.7); o.data.materials.append(M['wire'])
+# ---------------- อาคาร ----------------
+def facade_material(name, color):
+    m = pbr(name, 'plastered_wall_02', 2.5, color, 1.0, 0.5, var=0.15, fb=tuple(c * 0.62 for c in color[:3]) + (1,))
+    n = m.node_tree.nodes; l = m.node_tree.links; b = n['Principled BSDF']
+    if not b.inputs['Base Color'].links:
+        return m
+    src = b.inputs['Base Color'].links[0].from_socket
+    # v7: ลด saturation ของ texture (เดิมออกน้ำตาล) ให้เป็นปูนครีม/เทา
+    hs = n.new('ShaderNodeHueSaturation'); hs.inputs['Saturation'].default_value = 0.25
+    l.new(src, hs.inputs['Color']); src = hs.outputs['Color']
+    # คราบหมองแบบจาง (v7: เลิกยืดแนวตั้ง 0.08 ซึ่งทำให้ดูเป็นลายไม้)
+    co = n.new('ShaderNodeTexCoord'); mpp = n.new('ShaderNodeMapping'); mpp.inputs['Scale'].default_value = (0.9, 0.9, 0.7)
+    l.new(co.outputs['Object'], mpp.inputs[0])
+    nz = n.new('ShaderNodeTexNoise'); nz.inputs['Scale'].default_value = 3.0; nz.inputs['Detail'].default_value = 6
+    l.new(mpp.outputs[0], nz.inputs[0])
+    ramp = n.new('ShaderNodeValToRGB'); ramp.color_ramp.elements[0].position = 0.45; ramp.color_ramp.elements[1].position = 0.75
+    ramp.color_ramp.elements[0].color = (0.84, 0.83, 0.81, 1); ramp.color_ramp.elements[1].color = (1, 1, 1, 1)
+    l.new(nz.outputs['Fac'], ramp.inputs[0])
+    mul = n.new('ShaderNodeMix'); mul.data_type = 'RGBA'; mul.blend_type = 'MULTIPLY'; mul.inputs[0].default_value = 0.85
+    l.new(src, mul.inputs[6]); l.new(ramp.outputs[0], mul.inputs[7])
+    ao = n.new('ShaderNodeAmbientOcclusion'); ao.inputs['Distance'].default_value = 0.6
+    mul2 = n.new('ShaderNodeMix'); mul2.data_type = 'RGBA'; mul2.blend_type = 'MULTIPLY'; mul2.inputs[0].default_value = 0.6
+    l.new(mul.outputs[2], mul2.inputs[6]); l.new(ao.outputs['AO'], mul2.inputs[7])
+    l.new(mul2.outputs[2], b.inputs['Base Color'])
+    return m
+COLORS = [(0.93, 0.89, 0.80, 1), (0.86, 0.87, 0.86, 1), (0.92, 0.86, 0.75, 1), (0.80, 0.84, 0.86, 1),
+          (0.95, 0.93, 0.88, 1), (0.88, 0.80, 0.72, 1), (0.78, 0.82, 0.76, 1)]
+FAC = [facade_material(f'fac{i}', c) for i, c in enumerate(COLORS)]
+SIGN_COLS = [(0.8, 0.05, 0.05, 1), (0.05, 0.25, 0.7, 1), (0.95, 0.75, 0.05, 1), (0.1, 0.5, 0.2, 1), (0.95, 0.95, 0.95, 1), (0.9, 0.35, 0.05, 1)]
+SIGNS = [flat(f'sign{i}', c, 0.45) for i, c in enumerate(SIGN_COLS)]
+SIGN_DIR = os.path.join(HERE, 'signs')
+SIGN_IMG = []
+if os.path.isdir(SIGN_DIR) and OPT.get('gen_signs', '0') == '1':  # v6: ป้ายชื่อร้านที่แต่งขึ้นเอง ปิดไว้ (ใช้เฉพาะชื่อที่อ่านออกจาก Street View)
+    for f in sorted(os.listdir(SIGN_DIR)):
+        m = bpy.data.materials.new('signimg_' + f); m.use_nodes = True
+        n = m.node_tree.nodes; b = n['Principled BSDF']
+        t = n.new('ShaderNodeTexImage'); t.image = bpy.data.images.load(os.path.join(SIGN_DIR, f))
+        m.node_tree.links.new(t.outputs[0], b.inputs['Base Color']); b.inputs['Roughness'].default_value = 0.4
+        SIGN_IMG.append(m)
+
+def sign_face(fx, y0, y1, z0, z1, face, mat):
+    """แผ่นป้ายหันเข้าถนน พร้อม UV ให้ภาพตัวหนังสืออ่านจากถนนได้"""
+    bm = bmesh.new(); uv = bm.loops.layers.uv.new()
+    x = fx + face * 0.145
+    if face < 0:
+        vs = [bm.verts.new((x, y1, z0)), bm.verts.new((x, y0, z0)), bm.verts.new((x, y0, z1)), bm.verts.new((x, y1, z1))]
+    else:
+        vs = [bm.verts.new((x, y0, z0)), bm.verts.new((x, y1, z0)), bm.verts.new((x, y1, z1)), bm.verts.new((x, y0, z1))]
+    f = bm.faces.new(vs)
+    for loop, (u, v) in zip(f.loops, ((0, 0), (1, 0), (1, 1), (0, 1))):
+        loop[uv].uv = (u, v)
+    return obj_from_bm('signface', bm, mat)
+
+
+AWN = [flat(f'awn{i}', c, 0.6) for i, c in enumerate([(0.65, 0.08, 0.06, 1), (0.1, 0.3, 0.6, 1), (0.85, 0.65, 0.1, 1), (0.25, 0.45, 0.25, 1)])]
+
+def ac_unit(x, y, z, face):
+    box('ac', x - 0.12 * face if face > 0 else x, x if face > 0 else x + 0.12, y - 0.42, y + 0.42, z, z + 0.55, M['whitepl'])
+    # ช่องลม
+    box('ac_fan', x + 0.005 * face, x + 0.01 * face if face > 0 else x - 0.005, y - 0.25, y + 0.15, z + 0.08, z + 0.47, M['dark'])
+
+def shophouse_unit(fx, y0, y1, floors, face, mat, depth=14.0):
+    """ตึกแถว 1 คูหา: fx = แนวหน้าตึก, face = +1 หันไป +X (ฝั่งซ้ายของถนน)"""
+    fh = 3.4
+    h = 3.8 + (floors - 1) * fh
+    back = fx - face * depth
+    x0, x1 = sorted((back, fx))
+    box('shop_body', x0, x1, y0, y1, 0.0, h, mat)
+    box('shop_parapet', x0, x1, y0 - 0.02, y1 + 0.02, h, h + 0.9, mat)
+    # ชั้นล่าง: ประตูเหล็กม้วน/หน้าร้าน
+    ins = 0.25 * face
+    gx0, gx1 = sorted((fx - ins, fx + 0.01 * face))
+    box('shop_front', gx0, gx1, y0 + 0.3, y1 - 0.3, 0.0, 3.2, M['iron'] if random.random() < 0.45 else M['glass'])
+    # กันสาด + ป้ายร้าน
+    ax0, ax1 = sorted((fx, fx + face * 1.3))
+    box('awning', ax0, ax1, y0 + 0.1, y1 - 0.1, 3.3, 3.45, random.choice(AWN))
+    sx0, sx1 = sorted((fx + face * 0.02, fx + face * 0.14))
+    box('signboard', sx0, sx1, y0 + 0.2, y1 - 0.2, 3.55, 4.4, random.choice(SIGNS))
+    if SIGN_IMG and random.random() < 0.85:
+        sign_face(fx, y0 + 0.22, y1 - 0.22, 3.58, 4.37, face, random.choice(SIGN_IMG))
+    # ชั้นบน: หน้าต่าง + กรอบ + แอร์
+    for f in range(1, floors):
+        z = 3.8 + (f - 1) * fh
+        for wy0, wy1 in ((y0 + 0.5, (y0 + y1) / 2 - 0.25), ((y0 + y1) / 2 + 0.25, y1 - 0.5)):
+            wx0, wx1 = sorted((fx - face * 0.12, fx + face * 0.005))
+            box('window', wx0, wx1, wy0, wy1, z + 0.9, z + 2.5, M['glass'])
+            fx0, fx1 = sorted((fx, fx + face * 0.08))
+            box('win_sill', fx0, fx1, wy0 - 0.05, wy1 + 0.05, z + 0.82, z + 0.9, mat)
+            box('win_head', fx0, fx1, wy0 - 0.05, wy1 + 0.05, z + 2.5, z + 2.62, mat)
+            # เหล็กดัด
+            for k in range(5):
+                gy = wy0 + (wy1 - wy0) * (k + 0.5) / 5
+                bx0, bx1 = sorted((fx + face * 0.03, fx + face * 0.06))
+                box('grille', bx0, bx1, gy - 0.012, gy + 0.012, z + 0.9, z + 2.5, M['dark'])
+        if random.random() < 0.7:
+            ac_unit(fx + face * 0.12, y0 + random.uniform(0.6, 1.0), z + 0.1, face)
+        # คิ้วแบ่งชั้น
+        cx0, cx1 = sorted((fx, fx + face * 0.18))
+        box('floor_band', cx0, cx1, y0, y1, z - 0.15, z + 0.05, mat)
+    # ถังน้ำ/เสาอากาศบนหลังคา
+    if random.random() < 0.35:
+        cxr = fx - face * random.uniform(3, 8); cyr = (y0 + y1) / 2
+        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.55, depth=1.3, location=(cxr, cyr, h + 0.9 + 0.65))
+        bpy.context.object.data.materials.append(M['whitepl' if random.random() < 0.5 else 'steel'])
+    # เสาแบ่งคูหา
+    px0, px1 = sorted((fx, fx + face * 0.1))
+    box('pilaster', px0, px1, y0, y0 + 0.25, 0, h + 0.9, mat)
+
+def shophouse_row(fx, y0, y1, face, floors=(4, 5)):
+    y = y0
+    while y < y1 - 3.5:
+        n = random.randint(2, 5)
+        mat = random.choice(FAC)
+        fl = random.choice(floors)
+        for k in range(n):
+            if y + 4.2 > y1:
+                break
+            shophouse_unit(fx, y, y + 4.2, fl, face, mat)
+            y += 4.2
+        y += random.choice((0.0, 0.0, 0.3))
+
+FRONT_L = ROAD_L - SW_L
+FRONT_R = ROAD_R + SW
+# v6: ตึกฝั่งซ้ายช่วง -114..-12 ย้ายไปสร้างในส่วน 'v6: ฝั่งซ้าย' ด้านล่าง
+shophouse_row(FRONT_L - 5.0, 44.0, Y1, +1, floors=(1, 2))   # v7: เดิม 4-5 ชั้นชิดทางเท้า = กล่องเทาทึบกลาง sv_forward
+shophouse_row(FRONT_R + 6, Y0, -108, -1, floors=(1, 2))   # v6: ช่วง -124..-32 สร้างใหม่ใน 'v6: ฝั่งตรงข้าม'
+shophouse_row(FRONT_R, -30, -20, -1)
+# ฝั่งตรงข้ามเลยช่องกลับรถ: ของจริงโล่ง เห็นท้องฟ้า อาคารเตี้ย 1-2 ชั้นตั้งลึกเข้าไป + ต้นไม้
+shophouse_row(FRONT_R + 22, SOI_R[1] + 12, 70, -1, floors=(1, 2))
+shophouse_row(FRONT_R, 70, Y1, -1)
+
+# โกดัง/โชว์รูมให้เช่า หัวมุมซ้ายก่อนเข้าซอย
+def gable(name, x0, x1, y0, y1, ze, zr, mat, t=0.12):
+    """หลังคาจั่ว สันตามแกน Y"""
+    xm = (x0 + x1) / 2; bm = bmesh.new()
+    for (xa, xb) in ((x0 - 0.4, xm), (xm, x1 + 0.4)):
+        za = ze if xa < xm else zr; zb = zr if xa < xm else ze
+        vs = [bm.verts.new(c) for c in ((xa, y0, za), (xb, y0, zb), (xb, y1, zb), (xa, y1, za),
+                                        (xa, y0, za + t), (xb, y0, zb + t), (xb, y1, zb + t), (xa, y1, za + t))]
+        for f in ((0, 1, 2, 3), (7, 6, 5, 4), (0, 4, 5, 1), (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0)):
+            bm.faces.new([vs[k] for k in f])
+    return obj_from_bm(name, bm, mat)
+
+ROOF_L = flat('roof_light', (0.66, 0.67, 0.68, 1), 0.6, 0.0)   # v7: เมทัลชีทสีเทาอ่อน (sv_left/sv_forward)
+SHED_STEEL = flat('shed_steel', (0.50, 0.51, 0.53, 1), 0.5, 0.0)
+FENCE_RED = flat('fence_red', (0.62, 0.10, 0.08, 1), 0.55)
+FENCE_GREY = flat('fence_grey', (0.62, 0.63, 0.64, 1), 0.5)
+def arch_roof(name, x0, x1, y0, y1, ze, zc, mat, n=20, t=0.1):
+    """หลังคาโค้ง (barrel) สันตามแกน Y"""
+    bm = bmesh.new(); prev = None
+    for k in range(n + 1):
+        u = k / n; x = x0 - 0.5 + (x1 - x0 + 1.0) * u; z = ze + (zc - ze) * math.sin(math.pi * u)
+        row = [bm.verts.new((x, y0, z)), bm.verts.new((x, y1, z))]
+        if prev: bm.faces.new((prev[0], prev[1], row[1], row[0]))
+        prev = row
+    o = obj_from_bm(name, bm, mat); o.modifiers.new('s', 'SOLIDIFY').thickness = t
+    return o
+SKY_L = flat('skylight', (0.95, 0.96, 0.97, 1), 0.2, 0.0, 0.0, 0.12, 0.0)
+def open_shed(fx, y0, y1, gate=None, setb=10.0):
+    """โรงเรือนโครงเหล็กโล่ง หลังคาจั่ว 2 ช่วง ลานปูนหน้า รั้วเหล็กบนกำแพงเตี้ย ป้ายผ้าแดง 'ให้เช่า' (ตาม Street View)"""
+    box('shed_yard', fx - 44, fx, y0, y1, 0.0, 0.06, M['yard'])
+    sx0, sx1 = fx - 40, fx - setb                     # ตัวโรงเรือน (ถอยจากรั้ว)
+    EZ, CZ = 8.5, 11.5                                # v7: หลังคาโค้งสูง (ชายคา 8.5 ม. สัน 11.5 ม.)
+    for py in [y0 + 1 + k * 8.0 for k in range(int((y1 - y0 - 2) / 8) + 1)]:
+        for px in (sx0, sx1):
+            box('shed_col', px - 0.2, px + 0.2, py - 0.2, py + 0.2, 0, EZ, SHED_STEEL)
+        # โครงโค้งเหล็ก (ซี่) ทุก 8 ม.
+        arch_roof('shed_rib', sx0, sx1, py - 0.12, py + 0.12, EZ - 0.35, CZ - 0.35, SHED_STEEL, t=0.3)
+    box('shed_beam', sx1 - 0.2, sx1 + 0.2, y0 + 0.8, y1 - 0.8, EZ - 0.4, EZ, SHED_STEEL)
+    box('shed_beam0', sx0 - 0.2, sx0 + 0.2, y0 + 0.8, y1 - 0.8, EZ - 0.4, EZ, SHED_STEEL)
+    arch_roof('shed_roof', sx0, sx1, y0 + 0.5, y1 - 0.5, EZ, CZ, ROOF_L)
+    box('shed_back', sx0 - 0.3, sx0, y0 + 0.5, y1 - 0.5, 0, EZ, M['iron'])
+    box('shed_floor', sx0, sx1, y0 + 0.5, y1 - 0.5, 0.06, 0.12, M['yard'])
+    # อาคารสำนักงานขาวท้ายโรงเรือน (ฝั่งใกล้แยก)
+    box('shed_office', sx0 + 2, sx1 + 2, y1 - 9, y1 + 0.5, 0, 6.5, M['whitepl'])
+    # รั้ว: กำแพงเตี้ย + ราวเหล็ก + ประตูเปิดกว้างตรงกลาง
+    gate0, gate1 = gate if gate else ((y0 + y1) / 2 - 7, (y0 + y1) / 2 + 7)
+    for gy in (gate0, gate1):
+        box('gate_post', fx - 0.42, fx - 0.28, gy - 0.07, gy + 0.07, 0, 1.6, M['red'])
+    # v6 (sv_left): ช่วงฝั่งร้านจักรยาน = กระบะต้นไม้ปูนขาวเตี้ย มีหญ้า ไม่มีราว / ช่วงหลังประตู = กำแพงเตี้ย + ราวเหล็ก
+    box('planter_wall', fx - 1.4, fx - 0.2, y0 + 0.3, gate0 - 0.4, 0, 0.55, M['whitepl'])
+    box('planter_grass', fx - 1.3, fx - 0.3, y0 + 0.4, gate0 - 0.5, 0.55, 0.62, GRASS_T)
+    for (a, b) in ((gate1, y1),):
+        box('fence_wall', fx - 0.45, fx - 0.2, a, b, 0, 0.7, M['whitepl'])
+        box('fence_rail', fx - 0.37, fx - 0.29, a, b, 1.55, 1.63, FENCE_RED)      # v7: กรอบแดง
+        box('fence_rail_lo', fx - 0.37, fx - 0.29, a, b, 0.7, 0.76, FENCE_RED)
+        for py in [a + 2.4 * k for k in range(int((b - a) / 2.4) + 1)]:
+            box('fence_post', fx - 0.38, fx - 0.28, py - 0.04, py + 0.04, 0.7, 1.63, FENCE_RED)
+        for py in [a + 0.12 * k for k in range(int((b - a) / 0.12))]:
+            box('fence_bar', fx - 0.35, fx - 0.32, py - 0.01, py + 0.01, 0.76, 1.55, FENCE_GREY)
+    # ป้ายผ้าแดง 'ให้เช่า' ที่รั้วและหน้าโรงเรือน
+    for (yy, zz, xx) in ((gate1 + 3.5, 1.7, fx - 0.5), (gate1 + 16, 1.7, fx - 0.5), (y0 + 12, 5.0, sx1 + 0.25), (y1 - 14, 5.0, sx1 + 0.25)):
+        box('banner_bg', xx - 0.03, xx, yy - 1.2, yy + 1.2, zz, zz + 0.9, M['red'])
+        img_face(xx + 0.04, yy - 1.18, yy + 1.18, zz + 0.02, zz + 0.88, +1, 'for_rent_red.jpg', name='for_rent')
+    # ศาลพระภูมิหัวมุมลาน
+    # ศาลพระภูมิสีทอง บนปลายกระบะต้นไม้ ติดเสาไฟหัวมุม (sv_back / sv_left)
+    box('shrine_base', fx - 1.05, fx - 0.65, y0 + 0.55, y0 + 0.95, 0.55, 1.6, M['whitepl'])
+    box('shrine', fx - 1.25, fx - 0.45, y0 + 0.35, y0 + 1.15, 1.6, 2.3, M['yellow'], bevel=0.04)
+    box('shrine_roof', fx - 1.35, fx - 0.35, y0 + 0.25, y0 + 1.25, 2.3, 2.45, M['red'], bevel=0.03)
+# ======== v6: ฝั่งซ้าย 12–114 ม. ก่อนเส้นหยุด ตาม Street View (sv_back / sv_65 / sv_left) ========
+def bx(name, fx, face, d0, d1, y0, y1, z0, z1, mat, bevel=0.0):
+    """กล่องในพิกัดหน้าตึก: d = ระยะจากแนวหน้าตึกออกไปทางถนน (บวก = ยื่นออก)"""
+    a, b = sorted((fx + face * d0, fx + face * d1))
+    return box(name, a, b, y0, y1, z0, z1, mat, bevel)
+
+V6 = {
+    'old_conc': facade_material('fac_oldconc', (0.80, 0.77, 0.70, 1)),     # ตึกแถวเก่า ปูนเทาอมเบจ คราบดำ
+    'old_cream': facade_material('fac_oldcream', (0.90, 0.86, 0.76, 1)),
+    'old_grey': facade_material('fac_oldgrey', (0.76, 0.77, 0.77, 1)),
+    'old_blue': facade_material('fac_oldblue', (0.74, 0.80, 0.84, 1)),
+    'yellow_wall': facade_material('fac_yellow', (0.95, 0.82, 0.52, 1)),
+    'white_wall': facade_material('fac_white', (0.96, 0.96, 0.94, 1)),
+    'louver': flat('cafe_louver', (0.50, 0.24, 0.15, 1), 0.65),           # ระแนงไม้สีอิฐ/น้ำตาลแดง ชั้นบนร้านกาแฟ
+    'mint': flat('cafe_mint', (0.55, 0.80, 0.72, 1), 0.5),                # กรอบ/ขอบกันสาดสีเขียวมิ้นต์
+    'timber': flat('timber', (0.40, 0.25, 0.15, 1), 0.7),
+    'deck': flat('deck_wood', (0.45, 0.30, 0.19, 1), 0.75),
+    'roof_tile': flat('roof_tile_brown', (0.36, 0.20, 0.14, 1), 0.7),
+    'tarp_blue': flat('tarp_blue', (0.10, 0.22, 0.58, 1), 0.6),
+    'tarp_pink': flat('tarp_pink', (0.80, 0.25, 0.45, 1), 0.6),
+    'board_white': flat('board_white', (0.88, 0.89, 0.90, 1), 0.45),
+    'board_blue': flat('board_blue', (0.08, 0.22, 0.62, 1), 0.45),
+    'board_grey': flat('board_grey', (0.42, 0.44, 0.46, 1), 0.5),
+    'cabinet': flat('elec_cabinet', (0.62, 0.64, 0.64, 1), 0.4, 0.3),
+    'shutter': M['iron'],
+    'interior': flat('shop_interior', (0.035, 0.035, 0.04, 1), 0.8),
+    'tyre': flat('tyre_black', (0.02, 0.02, 0.02, 1), 0.8),
+}
+# ผ้าใบกันสาดสีซีด (ของจริงตามแนวนี้เป็นสีฟ้า/น้ำเงิน/เขียวหม่น ไม่สด)
+AWN6 = [flat(f'awn6_{i}', c, 0.7) for i, c in enumerate([(0.16, 0.30, 0.55, 1), (0.30, 0.45, 0.62, 1), (0.22, 0.38, 0.28, 1), (0.62, 0.58, 0.50, 1)])]
+SIGN6 = [flat(f'sign6_{i}', c, 0.5) for i, c in enumerate([(0.85, 0.86, 0.86, 1), (0.10, 0.25, 0.60, 1), (0.70, 0.12, 0.10, 1), (0.90, 0.75, 0.15, 1)])]
+
+def painting_mat():
+    """ภาพวาดนามธรรมหลากสี (แผ่นภาพหน้าร้านกาแฟใน sv_65) — สร้างจาก noise ไม่ใช่ภาพจริง"""
+    m = bpy.data.materials.new('cafe_painting'); m.use_nodes = True
+    n = m.node_tree.nodes; l = m.node_tree.links; b = n['Principled BSDF']
+    co = n.new('ShaderNodeTexCoord'); nz = n.new('ShaderNodeTexNoise'); nz.inputs['Scale'].default_value = 1.6; nz.inputs['Detail'].default_value = 8
+    l.new(co.outputs['Object'], nz.inputs[0])
+    rp = n.new('ShaderNodeValToRGB'); el = rp.color_ramp.elements
+    el[0].position = 0.35; el[0].color = (0.35, 0.25, 0.55, 1); el[1].position = 0.65; el[1].color = (0.85, 0.80, 0.25, 1)
+    e = el.new(0.5); e.color = (0.30, 0.60, 0.35, 1)
+    l.new(nz.outputs['Fac'], rp.inputs[0]); l.new(rp.outputs[0], b.inputs['Base Color'])
+    b.inputs['Roughness'].default_value = 0.6
+    return m
+V6['painting'] = painting_mat()
+
+# ---- จักรยานโชว์หน้าร้าน (sv_back: จักรยานสีแดง ชมพู น้ำเงิน เรียงหน้าร้าน) ----
+_BIKE = {}
+def bicycle_template(col):
+    key = tuple(col)
+    if key in _BIKE:
+        return _BIKE[key]
+    fm = flat('bike_frame', col, 0.35, 0.3)
+    parts = []
+    for wy in (-0.52, 0.52):
+        bpy.ops.mesh.primitive_torus_add(major_radius=0.31, minor_radius=0.025, major_segments=20, minor_segments=6,
+                                         location=(0, wy, 0.33), rotation=(0, math.pi / 2, 0))
+        w = bpy.context.object; w.data.materials.append(V6['tyre']); parts.append(w)
+    for (a, b_, r) in (((0, -0.52, 0.33), (0, -0.05, 0.36), 0.018), ((0, -0.05, 0.36), (0, 0.42, 0.78), 0.02),
+                       ((0, -0.52, 0.33), (0, -0.12, 0.78), 0.016), ((0, -0.12, 0.78), (0, 0.42, 0.78), 0.02),
+                       ((0, -0.05, 0.36), (0, -0.14, 0.84), 0.018), ((0, 0.52, 0.33), (0, 0.44, 0.9), 0.018)):
+        A, B = Vector(a), Vector(b_); d = B - A
+        bpy.ops.mesh.primitive_cylinder_add(vertices=6, radius=r, depth=d.length, location=(A + B) / 2)
+        c = bpy.context.object; c.rotation_euler = d.to_track_quat('Z', 'Y').to_euler(); c.data.materials.append(fm); parts.append(c)
+    parts.append(box('bike_bar', -0.26, 0.26, 0.42, 0.46, 0.9, 0.93, V6['tyre']))
+    parts.append(box('bike_seat', -0.06, 0.06, -0.24, -0.06, 0.84, 0.88, V6['tyre']))
+    for p in parts:
+        p.select_set(False)
+    o = join(parts, 'bike_tpl')
+    bpy.context.view_layer.update()
+    bpy.ops.object.select_all(action='DESELECT'); o.select_set(True); bpy.context.view_layer.objects.active = o
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    for c in list(o.users_collection):
+        c.objects.unlink(o)
+    _TPL.objects.link(o)
+    _BIKE[key] = o
+    return o
+def bicycle(x, y, rotz, col):
+    t = bicycle_template(col)
+    o = t.copy(); sc.collection.objects.link(o)
+    o.location = (x, y, 0.0); o.rotation_euler = (0, 0, rotz)
+    return o
+
+def wall_lamp_ac(fx, face, y, z):
+    ac_unit(fx + face * 0.12, y, z, face)
+
+# ---- ร้านจักรยาน/อะไหล่ ตึกแถว 4 ชั้นเก่า ติดลานโรงเรือน (sv_back) ----
+def bike_shop_row(y0, y1, fx, face=+1):
+    n = 3; bw = (y1 - y0) / n
+    gh, fh = 3.6, 3.2; h = gh + 3 * fh
+    mats = (V6['old_conc'], V6['old_conc'], V6['old_grey'])
+    bx('forecourt', FRONT_L, face, -(FRONT_L - fx) * face, 0.0, y0, y1, 0.0, 0.18, M['tiles'])
+    for i in range(n):
+        a, b = y0 + i * bw, y0 + (i + 1) * bw; mat = mats[i]
+        bx('bs_body', fx, face, -14.0, -0.35, a, b, 0.0, h, mat)
+        bx('bs_upper', fx, face, -0.35, 0.0, a, b, gh, h, mat)
+        bx('bs_parapet', fx, face, -14.0, 0.05, a - 0.02, b + 0.02, h, h + 0.8, mat)
+        bx('bs_pier', fx, face, -0.35, 0.05, a, a + 0.3, 0.0, h + 0.8, mat)
+        bx('bs_interior', fx, face, -0.6, -0.34, a + 0.3, b, 0.0, gh, V6['interior'])
+        # ม้วนประตูเหล็กพับขึ้นอยู่ด้านบน (เปิดร้าน)
+        bx('bs_shutter_box', fx, face, -0.36, -0.1, a + 0.3, b, gh - 0.55, gh - 0.05, V6['shutter'])
+        # ชั้น 2–4: หน้าต่างบานเลื่อน + เหล็กดัด, ชั้น 3–4 มีระเบียงยื่นราวเหล็ก
+        for f in range(3):
+            z = gh + f * fh
+            bx('bs_band', fx, face, -0.05, 0.22, a, b, z - 0.12, z + 0.1, mat)
+            bx('bs_win', fx, face, -0.12, 0.005, a + 0.6, b - 0.5, z + 0.9, z + 2.4, M['glass'])
+            for k in range(7):
+                gy = a + 0.6 + (b - a - 1.1) * (k + 0.5) / 7
+                bx('bs_grille', fx, face, 0.02, 0.05, gy - 0.012, gy + 0.012, z + 0.9, z + 2.4, M['dark'])
+            if f >= 1:
+                bx('bs_balc', fx, face, 0.0, 0.85, a + 0.05, b - 0.05, z - 0.05, z + 0.1, mat)
+                bx('bs_rail', fx, face, 0.8, 0.85, a + 0.05, b - 0.05, z + 0.95, z + 1.0, M['steel'])
+                for k in range(int((b - a) / 0.25)):
+                    gy = a + 0.15 + k * 0.25
+                    bx('bs_baluster', fx, face, 0.81, 0.84, gy - 0.01, gy + 0.01, z + 0.1, z + 0.95, M['steel'])
+            if (i + f) % 2 == 0:
+                ac_unit(fx + face * 0.12, a + 0.9, z + 0.2, face)
+    # หน้าต่าง/ช่องลมเล็กที่ผนังข้างตึกฝั่งลานโรงเรือน
+    for f in range(3):
+        z = gh + f * fh
+        for dd in (-4.0, -8.5):
+            bx('bs_sidewin', fx, face, dd - 1.2, dd, y1, y1 + 0.03, z + 1.0, z + 2.2, M['glass'])
+    # กันสาดคอนกรีตชั้นล่างยื่นคลุมลานหน้าร้าน
+    bx('bs_canopy', fx, face, 0.0, 1.7, y0, y1, gh - 0.05, gh + 0.15, V6['old_conc'])
+    # ผ้าใบ/ป้ายผ้าห้อยใต้กันสาด: ชมพูห้องแรก ฟ้าห้องกลาง (สีตามจริง ไม่มีตัวหนังสือ)
+    bx('bs_tarp1', fx, face, 1.55, 1.62, y0 + 0.6, y0 + bw - 0.6, gh - 1.0, gh - 0.05, V6['tarp_pink'])
+    bx('bs_tarp2', fx, face, 1.55, 1.62, y0 + bw + 0.4, y0 + 2 * bw - 0.4, gh - 1.1, gh - 0.05, V6['tarp_blue'])
+    # ป้ายกล่องสีเทา (ชั้น 2 ห้องกลาง) + ป้ายขาวตัวอักษรน้ำเงินอ่านไม่ออก (ชั้น 3 ห้องติดลาน) -> ทำเป็นแผ่นสีเปล่า
+    bx('bs_signbox', fx, face, 0.22, 0.6, y0 + bw + 0.8, y0 + 2 * bw - 0.8, gh + 0.4, gh + 2.6, V6['board_grey'])
+    bx('bs_signwhite', fx, face, 0.86, 0.92, y0 + 2 * bw + 0.3, y1 - 0.3, gh + fh + 1.1, gh + fh + 1.9, V6['board_white'])
+    bx('bs_signwhite_b', fx, face, 0.92, 0.93, y0 + 2 * bw + 0.3, y1 - 0.3, gh + fh + 1.1, gh + fh + 1.3, V6['board_blue'])
+    # ป้ายโฆษณาใหญ่บนดาดฟ้า พื้นขาว ขอบ/แถบน้ำเงิน (ตัวเลขในภาพอ่านไม่ครบ จึงไม่ใส่ตัวหนังสือ)
+    for py in (y0 + 2.0, y1 - 2.0):
+        bx('bs_bb_post', fx, face, -3.2, -2.9, py - 0.15, py + 0.15, h, h + 7.5, M['steel'])
+    bx('bs_bb', fx, face, -2.9, -2.7, y0 + 0.5, y1 - 0.5, h + 3.0, h + 8.0, V6['board_white'])
+    bx('bs_bb_band', fx, face, -2.7, -2.68, y0 + 0.5, y1 - 0.5, h + 3.0, h + 3.7, V6['board_blue'])
+    bx('bs_bb_frame', fx, face, -2.7, -2.68, y0 + 0.5, y1 - 0.5, h + 7.7, h + 8.0, V6['board_blue'])
+    # จักรยานโชว์ 2 แถว: แถวหน้าบนลาน แถวในใต้กันสาด
+    cols = [(0.75, 0.05, 0.06, 1), (0.85, 0.30, 0.55, 1), (0.12, 0.25, 0.70, 1), (0.85, 0.05, 0.10, 1), (0.05, 0.05, 0.06, 1), (0.30, 0.55, 0.85, 1)]
+    k = 0; yy = y0 + 0.6
+    while yy < y1 - 0.5:
+        bicycle(fx + face * 1.0, yy, math.pi / 2 + random.uniform(-0.12, 0.12), cols[k % len(cols)]); k += 1
+        yy += random.uniform(0.5, 0.62)
+    yy = y0 + 0.9
+    while yy < y1 - 0.8:
+        bicycle(fx - face * 0.9, yy, math.pi / 2, cols[(k * 7) % len(cols)]); k += 1
+        yy += 0.65
+
+# ---- ตึกแถวเก่า 4 ชั้น ช่วงซอย 32 – ร้านกาแฟ ----
+def old_shophouse(fx, a, b, floors, mat, face=+1, shutter='open', awn=None, sign=None, balcony=False):
+    gh, fh = 3.6, 3.2; h = gh + (floors - 1) * fh
+    bx('os_body', fx, face, -14.0, 0.0, a, b, 0.0, h, mat)
+    bx('os_parapet', fx, face, -14.0, 0.05, a - 0.02, b + 0.02, h, h + 0.7, mat)
+    bx('os_pier', fx, face, 0.0, 0.08, a, a + 0.25, 0.0, h + 0.7, mat)
+    if shutter == 'closed':
+        bx('os_shutter', fx, face, -0.25, 0.005, a + 0.3, b - 0.05, 0.0, gh - 0.3, V6['shutter'])
+    else:
+        lo = 1.1 if shutter == 'half' else gh - 0.6
+        bx('os_interior', fx, face, -0.5, 0.0, a + 0.3, b - 0.05, 0.0, gh - 0.3, V6['interior'])
+        bx('os_shutter', fx, face, -0.25, 0.01, a + 0.3, b - 0.05, lo, gh - 0.3, V6['shutter'])
+    if awn is not None:  # กันสาดผ้าใบลาดเอียง
+        bm = bmesh.new(); x0 = fx; x1 = fx + face * 1.6
+        vs = [bm.verts.new(c) for c in ((x0, a + 0.1, gh - 0.2), (x1, a + 0.1, gh - 0.75), (x1, b - 0.1, gh - 0.75), (x0, b - 0.1, gh - 0.2))]
+        bm.faces.new(vs if face > 0 else vs[::-1])
+        o = obj_from_bm('os_awning', bm, awn); o.modifiers.new('s', 'SOLIDIFY').thickness = 0.03
+        bx('os_awn_val', fx, face, 1.58, 1.62, a + 0.1, b - 0.1, gh - 1.0, gh - 0.75, awn)
+    if sign is not None:
+        bx('os_sign', fx, face, 0.02, 0.14, a + 0.25, b - 0.2, gh - 0.1, gh + 0.75, sign)
+    for f in range(1, floors):
+        z = gh + (f - 1) * fh
+        bx('os_band', fx, face, 0.0, 0.18, a, b, z - 0.12, z + 0.08, mat)
+        bx('os_win', fx, face, -0.12, 0.005, a + 0.5, b - 0.45, z + 0.9, z + 2.45, M['glass'])
+        for k in range(6):
+            gy = a + 0.5 + (b - a - 0.95) * (k + 0.5) / 6
+            bx('os_grille', fx, face, 0.02, 0.05, gy - 0.012, gy + 0.012, z + 0.9, z + 2.45, M['dark'])
+        if balcony and f == 1:
+            bx('os_balc', fx, face, 0.0, 0.7, a + 0.05, b - 0.05, z - 0.05, z + 0.08, mat)
+            bx('os_balc_wall', fx, face, 0.62, 0.7, a + 0.05, b - 0.05, z + 0.08, z + 1.0, mat)
+        if random.random() < 0.6:
+            ac_unit(fx + face * 0.12, a + random.uniform(0.6, 0.9), z + 0.15, face)
+    if random.random() < 0.4:
+        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.55, depth=1.3, location=(fx - face * random.uniform(3, 8), (a + b) / 2, h + 1.35))
+        bpy.context.object.data.materials.append(M['whitepl' if random.random() < 0.5 else 'steel'])
+
+def old_row(fx, y0, y1, floors_list, mats, face=+1):
+    y = y0; i = 0
+    while y + 4.0 <= y1 + 0.01:
+        b = min(y + 4.2, y1)
+        if y1 - b < 3.8:
+            b = y1
+        old_shophouse(fx, y, b, floors_list[i % len(floors_list)], mats[(i // 2) % len(mats)], face,
+                      shutter=('open', 'half', 'open', 'closed', 'open')[i % 5],
+                      awn=AWN6[(i // 2) % len(AWN6)] if i % 3 != 2 else None,
+                      sign=SIGN6[i % len(SIGN6)] if i % 2 == 0 else None, balcony=(i % 4 == 1))
+        y = b; i += 1
+
+# ---- ร้านกาแฟ/ร้านอาหาร 3 ชั้น ระแนงไม้สีอิฐ กรอบมิ้นต์ ระเบียงไม้มีหลังคาเพอร์โกล่า (sv_65) ----
+def cafe(fx, y0, y1, face=+1):
+    setb = 4.2                     # ตัวอาคารถอยจากรั้ว
+    bfx = fx - face * setb
+    gh, fh = 3.8, 3.3; h = gh + 2 * fh
+    bx('cafe_body', bfx, face, -12.0, 0.0, y0, y1, 0.0, h, V6['white_wall'])
+    bx('cafe_parapet', bfx, face, -12.0, 0.1, y0, y1, h, h + 0.5, V6['mint'])
+    # ชั้นล่าง: กระจกกรอบไม้
+    bx('cafe_glass', bfx, face, -0.05, 0.02, y0 + 0.4, y1 - 0.4, 0.2, gh - 0.3, M['glass2'])
+    for k in range(int((y1 - y0) / 1.6) + 1):
+        gy = y0 + 0.4 + k * 1.6
+        if gy > y1 - 0.3: break
+        bx('cafe_mull', bfx, face, 0.0, 0.08, gy - 0.05, gy + 0.05, 0.2, gh - 0.3, V6['timber'])
+    # ชั้น 2–3: แผงระแนงไม้แนวนอนยื่นหน้าอาคาร + เสากรอบมิ้นต์ ช่องกระจกบางช่อง
+    nb = 3; bw = (y1 - y0) / nb
+    for f in range(2):
+        z = gh + f * fh
+        bx('cafe_slab', bfx, face, 0.0, 0.5, y0, y1, z - 0.1, z + 0.12, V6['mint'])
+        for j in range(nb):
+            a, b = y0 + j * bw, y0 + (j + 1) * bw
+            if (j + f) % 3 == 2:   # ช่องกระจก
+                bx('cafe_upglass', bfx, face, -0.1, 0.01, a + 0.3, b - 0.3, z + 0.3, z + fh - 0.3, M['glass2'])
+                continue
+            for s in range(13):
+                zz = z + 0.25 + s * 0.23
+                bx('cafe_louver', bfx, face, 0.25, 0.4, a + 0.15, b - 0.15, zz, zz + 0.09, V6['louver'])
+        for j in range(nb + 1):
+            yy = y0 + j * bw
+            bx('cafe_fin', bfx, face, 0.0, 0.5, yy - 0.12, yy + 0.12, gh - 0.1, h, V6['mint'])
+    # ระเบียงไม้ + เพอร์โกล่า
+    bx('cafe_deck', fx, face, -setb, -0.15, y0, y1, 0.0, 0.45, V6['deck'])
+    for k in range(int((y1 - y0) / 3.2) + 1):
+        py = min(y0 + 0.2 + k * 3.2, y1 - 0.2)
+        bx('cafe_post', fx, face, -0.5, -0.3, py - 0.1, py + 0.1, 0.45, 3.5, V6['timber'])
+    bx('cafe_beam', fx, face, -0.55, -0.25, y0, y1, 3.3, 3.55, V6['timber'])
+    for k in range(int((y1 - y0) / 0.5)):
+        py = y0 + 0.25 + k * 0.5
+        bx('cafe_rafter', fx, face, -setb, -0.2, py - 0.04, py + 0.04, 3.55, 3.7, V6['timber'])
+    bx('cafe_roof', fx, face, -setb, 0.1, y0, y1, 3.72, 3.78, M['glass2'])
+    bx('cafe_fascia', fx, face, 0.0, 0.12, y0, y1, 3.45, 3.85, V6['mint'])
+    # รั้ว: กำแพงปูนเตี้ย + เสาเหล็กดำ + ราวบน
+    bx('cafe_wall', fx, face, -0.2, 0.0, y0, y1, 0.0, 0.6, M['conc'])
+    for k in range(int((y1 - y0) / 1.6) + 1):
+        py = min(y0 + 0.1 + k * 1.6, y1 - 0.1)
+        bx('cafe_fpost', fx, face, -0.14, -0.06, py - 0.04, py + 0.04, 0.6, 1.25, M['dark'])
+    bx('cafe_frail', fx, face, -0.14, -0.06, y0, y1, 1.2, 1.25, M['dark'])
+    # แผ่นภาพวาดใหญ่หลังรั้ว (ใกล้ฝั่งแยก) + กระถางต้นไม้
+    py = y1 - 3.2
+    bx('cafe_paint_frame', fx, face, -0.55, -0.45, py - 1.35, py + 1.35, 0.5, 2.4, M['dark'])
+    bx('cafe_paint', fx, face, -0.45, -0.43, py - 1.25, py + 1.25, 0.6, 2.3, V6['painting'])
+    for py in (y0 + 1.0, y0 + 5.5, y1 - 0.8):
+        shrub(fx - face * 0.8, py, 0.9, 0.55)
+    # ตู้ไฟฟ้าสีเทาบนเสาเตี้ย ริมทางเท้าหน้ารั้ว
+    bx('cab_post', fx, face, 0.35, 0.45, y1 - 7.0, y1 - 6.9, 0.16, 0.9, M['steel'])
+    bx('cab', fx, face, 0.2, 0.6, y1 - 7.25, y1 - 6.65, 0.9, 1.75, V6['cabinet'])
+
+# ---- บ้านปูนขาว 2 ชั้นหลังคาจั่วน้ำตาล ถอยร่น + อาคารสีเหลือง (sv_65 ไกลออกไป) ----
+def gable_house(fx, y0, y1, face=+1):
+    setb = 4.0; bfx = fx - face * setb
+    a, b = sorted((bfx, bfx - face * 10.0))
+    box('gh_body', a, b, y0 + 0.5, y1 - 0.5, 0.0, 6.4, V6['white_wall'])
+    # หลังคาจั่วหันหน้าจั่วเข้าถนน (สันหลังคาตามแกน X)
+    bm = bmesh.new(); ym = (y0 + y1) / 2
+    for (ya, yb) in ((y0 - 0.1, ym), (ym, y1 + 0.1)):
+        za = 6.4 if ya < ym - 0.01 else 8.6; zb = 8.6 if ya < ym - 0.01 else 6.4
+        xa, xb = a - 0.6, b + 0.6
+        vs = [bm.verts.new(c) for c in ((xa, ya, za), (xb, ya, za), (xb, yb, zb), (xa, yb, zb))]
+        bm.faces.new(vs)
+    o = obj_from_bm('gh_roof', bm, V6['roof_tile']); o.modifiers.new('s', 'SOLIDIFY').thickness = 0.12
+    bm = bmesh.new(); xg = bfx + face * 0.02
+    vs = [bm.verts.new(c) for c in ((xg, y0 + 0.5, 6.4), (xg, y1 - 0.5, 6.4), (xg, ym, 8.4))]
+    bm.faces.new(vs); obj_from_bm('gh_gable', bm, V6['white_wall'])
+    for z in (1.0, 4.0):
+        bx('gh_win', bfx, face, -0.1, 0.02, ym - 1.6, ym + 1.6, z, z + 1.6, M['glass'])
+    bx('gh_wall', fx, face, -0.2, 0.0, y0, y1, 0.0, 0.8, V6['white_wall'])
+    for k in range(int((y1 - y0) / 2.0) + 1):
+        py = min(y0 + 0.1 + k * 2.0, y1 - 0.1)
+        bx('gh_fpost', fx, face, -0.15, -0.05, py - 0.05, py + 0.05, 0.8, 1.6, M['dark'])
+    bx('gh_frail', fx, face, -0.15, -0.05, y0, y1, 1.55, 1.6, M['dark'])
+    box('gh_yard', min(fx, bfx), max(fx, bfx), y0, y1, 0.0, 0.1, M['yard'])
+
+def yellow_bldg(fx, y0, y1, face=+1):
+    bx('yb_body', fx, face, -12.0, 0.0, y0, y1, 0.0, 6.8, V6['yellow_wall'])
+    bx('yb_parapet', fx, face, -12.0, 0.05, y0, y1, 6.8, 7.3, V6['yellow_wall'])
+    bx('yb_front', fx, face, -0.3, 0.01, y0 + 0.4, y1 - 0.4, 0.0, 3.0, M['glass2'])
+    bx('yb_awn', fx, face, 0.0, 1.4, y0 + 0.1, y1 - 0.1, 3.1, 3.25, V6['old_cream'])
+    bx('yb_win', fx, face, -0.1, 0.01, y0 + 0.8, y1 - 0.8, 4.2, 5.8, M['glass'])
+
+# ---- วางจริง ----
+BIKESHOP_FX = FRONT_L - 1.8                      # ตึกร้านจักรยานถอยจากทางเท้า มีลานหน้าร้าน
+bike_shop_row(SOI_L[1] + 0.5, -12.5, BIKESHOP_FX)
+open_shed(FRONT_L, -12.0, 42.0, gate=(-6.0, 0.0), setb=9.0)
+old_row(FRONT_L, -66.0, SOI_L[0] - 0.5, (4, 4, 5, 4, 4, 3), (V6['old_cream'], V6['old_conc'], V6['old_blue'], V6['old_grey']))
+cafe(FRONT_L, -80.0, -66.0)
+gable_house(FRONT_L, -92.0, -80.0)
+yellow_bldg(FRONT_L, -98.0, -92.0)
+old_row(FRONT_L, -114.0, -98.0, (3, 3, 2, 3), (V6['old_cream'], V6['old_grey']))
+# ป้ายโฆษณาบนหลังคาตึกแถวช่วงซอย (ใน sv_back เป็นภาพคนพื้นฟ้า-แดง: ทำเป็นบล็อกสี ไม่มีภาพคน/ตัวหนังสือ)
+box('bb_post', FRONT_L - 6, FRONT_L - 5.7, -45, -44.7, 14.0, 18.0, M['steel'])
+box('bb_post2', FRONT_L - 6, FRONT_L - 5.7, -38.3, -38.0, 14.0, 18.0, M['steel'])
+box('billboard', FRONT_L - 5.6, FRONT_L - 5.4, -46.5, -36.5, 16.0, 20.5, V6['board_blue'])
+box('billboard_blk', FRONT_L - 5.39, FRONT_L - 5.37, -44.0, -40.0, 16.4, 20.1, flat('bb_red', (0.75, 0.15, 0.12, 1), 0.5))
+box('billboard_blk2', FRONT_L - 5.39, FRONT_L - 5.37, -39.5, -37.0, 16.4, 18.0, V6['board_white'])
+# อาคารเรียงสองฝั่งซอย 32
+for side in (-1, +1):
+    yb = SOI_L[0] - 0.5 if side < 0 else SOI_L[1] + 0.5
+    x = FRONT_L - 12
+    while x > FRONT_L - 70:
+        w_ = random.uniform(4, 8); h_ = random.choice((7.5, 10.9, 14.3))
+        y_a, y_b = (yb - 12, yb) if side < 0 else (yb, yb + 12)
+        box('soi_bldg', x - w_, x, y_a, y_b, 0, h_, random.choice((M['whitepl'], M['facade'] if 'facade' in M else M['whitepl'])))
+        for z in [2.0 + 3.4 * k for k in range(int(h_ / 3.4))]:
+            yf = y_b + 0.02 if side < 0 else y_a - 0.02
+            box('soi_win', x - w_ + 0.8, x - 0.8, min(yf, yf + 0.05 * side), max(yf, yf + 0.05 * side), z + 1.2, z + 2.6, M['glass'])
+        x -= w_ + random.uniform(0, 0.6)
+
+# ======== v6: ฝั่งตรงข้าม ช่วงใต้/หลังทางยกระดับ (sv_65r) ========
+def opp_old_bldg(fx, y0, y1, face=-1):
+    """ตึกปูนเก่าสีเทา 5 ชั้น หน้าต่างแนวยาว ป้ายสีชมพูชั้นล่าง (sv_65r ซ้ายภาพ)"""
+    mat = V6['old_grey']; gh, fh = 3.8, 3.2; h = gh + 4 * fh
+    bx('ob_body', fx, face, -16.0, 0.0, y0, y1, 0.0, h, mat)
+    bx('ob_front', fx, face, -0.4, 0.01, y0 + 0.5, y1 - 0.5, 0.0, gh - 0.3, V6['interior'])
+    bx('ob_sign', fx, face, 0.0, 0.12, y0 + 1.0, y0 + 7.0, gh - 0.2, gh + 1.0, flat('sign_pink', (0.85, 0.40, 0.55, 1), 0.5))
+    for f in range(4):
+        z = gh + f * fh
+        bx('ob_slab', fx, face, 0.0, 0.6, y0, y1, z - 0.1, z + 0.15, mat)
+        bx('ob_win', fx, face, -0.15, 0.01, y0 + 0.6, y1 - 0.6, z + 1.0, z + 2.5, M['glass'])
+        for k in range(int((y1 - y0) / 3.0)):
+            gy = y0 + 1.5 + k * 3.0
+            bx('ob_col', fx, face, 0.0, 0.6, gy - 0.2, gy + 0.2, z, z + fh, mat)
+
+def hut(cx, cy, w, d, h, face=-1):
+    """ศาลา/เพิงหลังคาจั่วสีน้ำตาลหลังต้นไม้"""
+    box('hut_body', cx - w / 2, cx + w / 2, cy - d / 2, cy + d / 2, 0.0, h, V6['white_wall'])
+    gable('hut_roof', cx - w / 2 - 0.4, cx + w / 2 + 0.4, cy - d / 2 - 0.4, cy + d / 2 + 0.4, h, h + 1.6, V6['roof_tile'])
+
+def long_warehouse(fx, y0, y1, face=-1, setb=9.0):
+    """โกดังยาวชั้นเดียว ผนังขาว หลังคาเมทัลชีทสีเทาเข้ม กำแพงเตี้ยสีขาวด้านหน้า (sv_65r กลางภาพ)"""
+    bfx = fx - face * setb
+    a, b = sorted((bfx, bfx - face * 18.0))
+    box('wh_body', a, b, y0, y1, 0.0, 4.2, V6['white_wall'])
+    gable('wh_roof', a, b, y0 - 0.6, y1 + 0.6, 4.2, 6.0, flat('wh_roofmat', (0.22, 0.24, 0.27, 1), 0.5, 0.3))
+    for k in range(int((y1 - y0) / 4.0)):
+        gy = y0 + 1.0 + k * 4.0
+        bx('wh_win', bfx, face, -0.05, 0.02, gy, gy + 2.2, 1.6, 2.8, M['glass'])
+    box('wh_yard', min(fx, bfx), max(fx, bfx), y0, y1, 0.0, 0.08, M['yard'])
+    bx('wh_wall', fx, face, -0.25, 0.0, y0, y1, 0.0, 1.0, V6['white_wall'])
+
+def market_stalls(fx, y0, y1, face=-1):
+    """แผงร้านค้าชั้นเดียว ผ้าใบน้ำเงิน/ส้ม (sv_65r ขวาภาพ หลังเสาตอม่อ)"""
+    cols = [V6['tarp_blue'], flat('tarp_orange', (0.85, 0.45, 0.10, 1), 0.6), V6['tarp_blue'], flat('tarp_red', (0.70, 0.12, 0.10, 1), 0.6)]
+    y = y0; i = 0
+    while y < y1 - 3:
+        b = min(y + 4.0, y1)
+        bx('ms_body', fx, face, -8.0, -2.5, y, b - 0.2, 0.0, 3.4, V6['old_cream'])
+        bx('ms_front', fx, face, -2.55, -2.45, y + 0.3, b - 0.5, 0.0, 2.8, V6['interior'])
+        bm = bmesh.new(); x0 = fx - face * 2.5; x1 = fx + face * 0.2
+        vs = [bm.verts.new(c) for c in ((x0, y, 3.0), (x1, y, 2.3), (x1, b - 0.2, 2.3), (x0, b - 0.2, 3.0))]
+        bm.faces.new(vs); o = obj_from_bm('ms_tarp', bm, cols[i % len(cols)]); o.modifiers.new('s', 'SOLIDIFY').thickness = 0.03
+        for py in (y + 0.1, b - 0.3):
+            bx('ms_pole', fx, face, 0.1, 0.18, py, py + 0.08, 0.0, 2.3, M['steel'])
+        y = b; i += 1
+
+# ตำแหน่งตาม sv_65r (มองไป +X: ซ้ายภาพ = ฝั่งแยก)
+opp_old_bldg(FRONT_R + 6.0, -50.0, -32.0)
+hut(FRONT_R + 14.0, -54.5, 5.0, 4.5, 2.8)
+long_warehouse(FRONT_R, -71.0, -57.0)
+market_stalls(FRONT_R + 4.0, -106.0, -84.0)
+
+# กรวยจราจรสีส้มตรงหัวเกาะช่องกลับรถข้างป้อมตำรวจ (sv_uturn)
+CONE_O = flat('cone_orange', (0.95, 0.35, 0.05, 1), 0.5)
+for (cx_, cy_) in ((5.3, UTURN[1] + 0.55), (6.1, UTURN[1] + 0.45), (6.9, UTURN[1] + 0.4)):
+    bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.17, radius2=0.03, depth=0.7, location=(cx_, cy_, 0.25 + 0.38))
+    bpy.context.object.data.materials.append(CONE_O)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.12, depth=0.1, location=(cx_, cy_, 0.25 + 0.42))
+    bpy.context.object.data.materials.append(M['white'])
+    box('cone_base', cx_ - 0.22, cx_ + 0.22, cy_ - 0.22, cy_ + 0.22, 0.25, 0.29, CONE_O)
+
+# ที่ดินว่าง ล้อมรั้ว ช่วงต้นทาง (~150 ม. ก่อนแยก)
+grass = flat('grass', (0.18, 0.26, 0.08, 1), 0.9)
+box('lot_grass', FRONT_L - 40, FRONT_L, Y0, -116.0, 0.0, 0.08, grass)
+for py in [Y0 + 2.5 * k for k in range(int((-116 - Y0) / 2.5) + 1)]:
+    box('lot_post', FRONT_L - 0.25, FRONT_L - 0.1, py - 0.06, py + 0.06, 0, 1.8, M['conc'])
+LOT_TREES = [(FRONT_L - random.uniform(3, 14), random.uniform(-205, -122)) for _ in range(10)]
+condo_x = FRONT_L - 38
+box('condo', condo_x - 14, condo_x + 14, -215, -185, 0, 78, M['whitepl'])
+for z in range(4, 76, 3):
+    box('condo_win', condo_x + 14, condo_x + 14.05, -214, -186, z, z + 1.7, M['glass'])
+    box('condo_balc', condo_x + 14, condo_x + 14.8, -214, -186, z - 0.2, z, M['whitepl'])
+    box('condo_winN', condo_x - 13, condo_x + 13, -185, -184.95, z, z + 1.7, M['glass'])
+signal(ROAD_L - 0.8, -196.0, NAR_X - 1.0, +1, head=flat('sig_yellow', (0.85, 0.62, 0.05, 1), 0.5))   # v7: ตู้ไฟเหลือง (sv_150)
+for zz in (0.5, 1.0, 1.5):
+    box('lot_wire', FRONT_L - 0.2, FRONT_L - 0.17, Y0, -116.0, zz, zz + 0.02, M['steel'])
+# ร้านยางอาคารสีเขียว หัวมุมซอย 33 (ตรงข้ามจุดกลับรถ)
+def tyre_shop(fx, y0, y1):
+    """v7 ร้านยาง TYREPLUS หัวมุม (sv_tyreplus): ป้ายแผงเขียวใหญ่ด้านบน (ตัวหนังสือธรรมดา ไม่มีโลโก้)
+    ชั้นล่าง: หน้าร้านกระจกครึ่งซ้ายของภาพ (+Y) / ช่องอู่เปิดโล่งครึ่งขวา (-Y) มองเห็นข้างในมืด"""
+    gr = flat('tp_green', (0.04, 0.42, 0.13, 1), 0.45)
+    grd = flat('tp_green_dark', (0.03, 0.26, 0.10, 1), 0.5)
+    D = 6.0                                                   # ความลึกช่องชั้นล่าง (หน้าร้าน/อู่ถอยเข้าไป)
+    box('tp_body', fx + D, fx + 16, y0, y1, 0, 8.4, M['whitepl'])              # ตัวอาคารด้านหลัง
+    box('tp_upper', fx, fx + D, y0, y1, 3.3, 8.4, M['whitepl'])               # ชั้นบนเหนือช่องเปิด
+    box('tp_side', fx, fx + D, y0, y0 + 0.3, 0, 3.3, M['whitepl'])
+    box('tp_side2', fx, fx + D, y1 - 0.3, y1, 0, 3.3, M['whitepl'])
+    box('tp_ceiling', fx, fx + D, y0, y1, 3.15, 3.3, flat('tp_ceil', (0.75, 0.75, 0.73, 1), 0.7))
+    box('tp_interior', fx + D - 0.05, fx + D, y0 + 0.3, y1 - 0.3, 0, 3.3, V6['interior'])
+    for cy_ in (y0 + (y1 - y0) * k / 4 for k in (1, 2, 3)):
+        box('tp_col', fx + 0.05, fx + 0.45, cy_ - 0.2, cy_ + 0.2, 0, 3.3, M['whitepl'])
+    mid = y0 + (y1 - y0) * 0.45                                # ฝั่ง -Y = อู่ / ฝั่ง +Y = หน้าร้านกระจก
+    box('tp_glass', fx + 1.2, fx + 1.26, mid, y1 - 0.3, 0.17, 3.15, M['glass2'])
+    for gy in [mid + 1.6 * k for k in range(int((y1 - 0.3 - mid) / 1.6) + 1)]:
+        box('tp_mull', fx + 1.18, fx + 1.28, gy - 0.04, gy + 0.04, 0.17, 3.15, M['steel'])
+    box('tp_shopfloor', fx + 1.26, fx + D, mid, y1 - 0.3, 0.17, 0.2, M['white'])
+    box('tp_baybar', fx + 1.2, fx + 1.3, y0 + 0.3, mid, 2.9, 3.15, grd)        # คานหน้าอู่สีเขียวเข้ม
+    # ป้ายแผงเขียว: กล่อง + แผ่นภาพยื่นหน้ากล่อง 4 ซม. (แยกเป็นวัตถุ SIGN_)
+    box('tp_fascia', fx - 0.6, fx + 1.0, y0 - 0.3, y1 + 0.3, 3.4, 8.8, gr, bevel=0.03)
+    img_face(fx - 0.64, y0 - 0.2, y1 + 0.2, 4.6, 8.7, -1, 'tyreplus_fascia_v7.png', name='tyreplus_fascia')
+    img_face(fx - 0.64, y0 - 0.2, y1 + 0.2, 3.5, 4.5, -1, 'tyreplus_band_v7.png', name='tyreplus_band')
+    box('tp_floor', fx - 4, fx + D, y0, y1, 0.0, 0.17, M['yard'])
+    # ป้ายตั้งพื้นสีเขียว (ไม่มีตัวหนังสือ: อ่านไม่ออกในภาพอ้างอิง) + ศาลพระภูมิ
+    box('tp_stand', fx - 3.2, fx - 3.0, y1 - 1.4, y1 + 0.2, 0.17, 2.2, gr)
+    box('shrine_base', fx - 2.6, fx - 2.0, y1 + 0.6, y1 + 1.2, 0.17, 1.4, M['whitepl'])
+    box('shrine', fx - 2.75, fx - 1.85, y1 + 0.45, y1 + 1.35, 1.4, 2.2, M['yellow'], bevel=0.04)
+box('tp_apron', FRONT_R, 46.0, -10.0, 26.0, 0.0, 0.06, M['asphalt'])
+tyre_shop(46.0, -1.0, 21.0)
+# v7: คันหินหัวมุมโค้งเรียบ = mesh ต่อเนื่องชิ้นเดียว (กวาดหน้าตัดไปตามเส้นโค้ง) สลับสีแดง-ขาวทุก 0.9 ม.
+def swept_curb(pts, w=0.3, h=0.25, seg=0.9, name='cornercurb'):
+    bm = bmesh.new(); L = []
+    acc = 0.0; dense = []
+    for i in range(len(pts) - 1):
+        a, b = Vector(pts[i]), Vector(pts[i + 1]); n_ = max(1, int((b - a).length / 0.15))
+        for k in range(n_):
+            dense.append(a.lerp(b, k / n_))
+    dense.append(Vector(pts[-1]))
+    prev = None; mat_idx = []
+    for i, p in enumerate(dense):
+        tng = (dense[min(i + 1, len(dense) - 1)] - dense[max(i - 1, 0)]); tng.z = 0; tng.normalize()
+        nrm = Vector((-tng.y, tng.x, 0)) * (w / 2)
+        ring = [bm.verts.new(p - nrm), bm.verts.new(p + nrm), bm.verts.new(p + nrm + Vector((0, 0, h))), bm.verts.new(p - nrm + Vector((0, 0, h)))]
+        if prev:
+            acc += (p - dense[i - 1]).length
+            for k in range(4):
+                f = bm.faces.new((prev[k], prev[(k + 1) % 4], ring[(k + 1) % 4], ring[k])); f.material_index = int(acc / seg) % 2
+        prev = ring
+    o = obj_from_bm(name, bm, M['red']); o.data.materials.append(M['whitepl'])
+    return o
+_cc = [(30.5 + 0.2 * k, 4.2 + 0.0222 * (k * 0.2 / 0.9) ** 2 * 0.9 / 0.9 * 1.0, 0) for k in range(0, 61)]
+_cc = [(30.5 + t, 4.2 + 0.02 * (t / 0.9) ** 2, 0.0) for t in [0.2 * k for k in range(61)]]
+swept_curb(_cc)
+# ตึกสีขาว 5 ชั้นข้างร้านยาง และอาคารให้เช่าด้านซ้าย
+box('white5', 46.5, 62, -19.0, -1.6, 0, 17.5, M['whitepl'])
+for z in range(4, 17, 3):
+    box('w5win', 46.45, 46.5, -18, -2.5, z, z + 1.6, M['glass'])
+box('rent2', 46.5, 60, 21.6, 33.0, 0, 7.0, M['whitepl'])
+for z in (1.0, 5.0):
+    box('r2win', 46.45, 46.5, 22.5, 32, z, z + 2.4, M['glass'])
+img_face(46.4, 24.0, 30.5, 5.2, 6.6, -1, 'for_rent_red.jpg', name='for_rent')
+# อาคารสูงด้านหลัง
+for i in range(14):
+    side = random.choice((-1, 1))
+    bx = side * random.uniform(65, 110); by = random.uniform(Y0 + 30, Y1 + 80)
+    w_ = random.uniform(14, 26); d_ = random.uniform(14, 26); h_ = random.uniform(8, 16)
+    box('bg_bld', bx - w_ / 2, bx + w_ / 2, by - d_ / 2, by + d_ / 2, 0, h_, random.choice(FAC))
+    for z in range(4, int(h_) - 2, 3):
+        box('bg_win', bx - w_ / 2 - 0.02 if side > 0 else bx + w_ / 2 - 0.01, bx - w_ / 2 + 0.01 if side > 0 else bx + w_ / 2 + 0.02,
+            by - d_ / 2 + 1, by + d_ / 2 - 1, z, z + 1.3, M['glass'])
+
+# ---------------- ต้นไม้ / ของประกอบ (โมเดล CC BY) ----------------
+ENV = OPT.get('env', os.path.dirname(HERE))  # โมเดล env_*.glb อยู่ในโฟลเดอร์ Downloads
+def glb_instance(path):
+    """นำเข้า .glb ครั้งแรกเก็บเป็นต้นแบบ ครั้งต่อไปคัดลอก (ใช้ mesh ร่วมกัน) — เร็วกว่านำเข้าซ้ำหลายสิบเท่า"""
+    if path not in _GLB:
+        before = set(bpy.data.objects)
+        bpy.ops.import_scene.gltf(filepath=path)
+        tpl = [o for o in bpy.data.objects if o not in before]
+        for o in tpl:
+            for c in list(o.users_collection):
+                c.objects.unlink(o)
+            _TPL.objects.link(o)
+        _GLB[path] = tpl
+    tpl = _GLB[path]; mp = {}
+    for o in tpl:
+        c = o.copy(); mp[o] = c; sc.collection.objects.link(c)
+    for o in tpl:
+        if o.parent in mp:
+            mp[o].parent = mp[o.parent]; mp[o].matrix_parent_inverse = o.matrix_parent_inverse.copy()
+    return [mp[o] for o in tpl]
+_BOUNDS = {}
+def glb_bounds(key, new):
+    """ขอบเขตของโมเดล (คำนวณครั้งเดียวต่อไฟล์ ไม่ต้อง update ฉากทุกครั้ง)"""
+    if key not in _BOUNDS:
+        bpy.context.view_layer.update()
+        mn = Vector((1e9,) * 3); mx = Vector((-1e9,) * 3)
+        for o in new:
+            if o.type == 'MESH' and not o.hide_render:
+                for v in o.bound_box:
+                    p = o.matrix_world @ Vector(v); mn = Vector(map(min, mn, p)); mx = Vector(map(max, mx, p))
+        _BOUNDS[key] = (mn, mx)
+    return _BOUNDS[key]
+def import_glb(fname, loc, rotz=0.0, target_h=None, target_len=None, hide_pat=None):
+    path = os.path.join(ENV, fname)
+    if not os.path.exists(path):
+        print('missing', fname); return None
+    new = glb_instance(path)
+    emp = bpy.data.objects.new(fname, None); sc.collection.objects.link(emp)
+    for o in new:
+        if o.parent is None:
+            o.parent = emp
+        if hide_pat and hide_pat(o):
+            o.hide_render = True
+    mn, mx = glb_bounds((fname, bool(hide_pat)), new)
+    size = mx - mn
+    k = 1.0
+    if target_h:
+        k = target_h / max(size.z, 1e-6)
+    elif target_len:
+        k = target_len / max(size.x, size.y)
+    emp.scale = (k, k, k)
+    c = (mn + mx) / 2
+    emp.rotation_euler.z = rotz
+    # วางให้ฐานติดพื้นที่ตำแหน่ง loc
+    off = Matrix.Rotation(rotz, 4, 'Z') @ (Vector((c.x, c.y, mn.z)) * k)
+    emp.location = Vector(loc) - off
+    return emp
+
+for (tx, ty) in LOT_TREES:
+    import_glb('env_tree44.glb', (tx, ty, 0.08), random.uniform(0, 6.28), target_h=random.uniform(8, 12))
+for ty in range(-200, -40, 18):
+    import_glb('env_tree44.glb', (FRONT_R + random.uniform(1, 5), ty + random.uniform(-4, 4), 0.1), random.uniform(0, 6.28), target_h=random.uniform(7, 10))
+for ty in (50, 72, 104, 136):
+    import_glb('env_tree44.glb', (ROAD_L - 2.2, ty, 0.16), random.uniform(0, 6.28), target_h=random.uniform(8, 10.5))
+for ty in (-140, -96, -60, 52, 90, 128):
+    import_glb('env_tree44.glb', (ROAD_R + 2.2, ty, 0.16), random.uniform(0, 6.28), target_h=random.uniform(8, 10.5))
+for ty in (36, 44, 52, 61):
+    import_glb('env_tree44.glb', (FRONT_R + random.uniform(4, 14), ty, 0.1), random.uniform(0, 6.28), target_h=random.uniform(7, 9.5))
+for jy in (UTURN[0] - 1.4, UTURN[1] + 1.4):
+    import_glb('env_jersey55.glb', (MED_L + 1.2, jy, 0.25), math.pi / 2, target_len=2.0, hide_pat=lambda o: 'Plane' in o.name or 'ground' in o.name.lower())
+
+# ---------------- รถจอดประกอบฉาก ----------------
+MODELS = os.path.join(HERE, 'models')
+def car(fname, loc, rotz, length):
+    path = os.path.join(MODELS, fname)
+    if not os.path.exists(path):
+        return
+    new = glb_instance(path)
+    emp = bpy.data.objects.new(fname, None); sc.collection.objects.link(emp)
+    for o in new:
+        if o.parent is None:
+            o.parent = emp
+        if 'shadow' in o.name.lower() or (o.active_material and 'shadow' in o.active_material.name.lower()):
+            o.hide_render = True
+    mn, mx = glb_bounds((fname, 'car'), new)
+    size = mx - mn; k = length / max(size.x, size.y)
+    emp.scale = (k, k, k); emp.rotation_euler.z = rotz
+    c = (mn + mx) / 2
+    emp.location = Vector(loc) - Matrix.Rotation(rotz, 4, 'Z') @ (Vector((c.x, c.y, mn.z)) * k)
+# มอเตอร์ไซค์จอดหน้าตึกแถว (v6: เฉพาะหน้าตึกแถวเก่า ไม่จอดหน้าร้านกาแฟ/บ้าน ตาม sv_65)
+for yy in (-58.5, -55.0, -50.8, -49.9, -44.0, -39.5, -108.0, -103.5):
+    car('dio.glb', (FRONT_L + 0.9, yy + random.uniform(-0.3, 0.3), 0.16), math.radians(random.choice((0, 180)) + random.uniform(-20, 20)), 1.78)
+# รถในฉากตัวอย่าง (ในเกมจริงเป็นรถที่วิ่งได้)
+car('dmax.glb', (-2.4, -14.0, 0), math.radians(90), 5.27)
+car('city.glb', (-2.4, 55.0, 0), math.radians(90), 4.44)
+car('hiace.glb', (20.0, 45.0, 0), math.radians(-90), 4.84)
+for (cx_, cy_, mdl, ln) in ((6.8, -62, 'dmax.glb', 5.27), (6.8, -55.5, 'city.glb', 4.44), (11.8, -60, 'city.glb', 4.44), (11.8, -48, 'dmax.glb', 5.27), (6.8, -40, 'hiace.glb', 4.84)):
+    car(mdl, (cx_, cy_, 0.25), math.radians(90 if cx_ < 9 else -90), ln)
+car('city.glb', (17.8, 6.0, 0), math.radians(-90), 4.44)
+
+# ======== v7: ส่วนต่อปลายถนน (ไม่ให้เห็นขอบโลก sv_150 / sv_forward) ========
+EXT = float(OPT.get('ext', 300))
+if EXT > 0:
+    for (a, b) in ((Y0 - EXT, Y0), (Y1, Y1 + EXT)):
+        plane('ext_road', ROAD_L, ROAD_R, a, b, 0.0, M['asphalt'])
+        mx0 = NAR_X if a < 0 else MED_L
+        box('ext_median', mx0, MED_R, a, b, 0.0, 0.25, M['bconc'])
+        plane('ext_sw_l', FRONT_L, ROAD_L, a, b, 0.16, M['pave'])
+        plane('ext_sw_r', ROAD_R, FRONT_R, a, b, 0.16, M['pave'])
+        box('ext_deck', DECK_X0, DECK_X1, a, b, DECK_Z, DECK_Z + 1.25, M['deckc'])
+        box('ext_parapet', DECK_X0 - 0.2, DECK_X0 + 0.25, a, b, DECK_Z + 1.25, DECK_Z + 2.35, M['conc'])
+        box('ext_parapet2', DECK_X1 - 0.25, DECK_X1 + 0.2, a, b, DECK_Z + 1.25, DECK_Z + 2.35, M['conc'])
+        for py in range(int(a) + 15, int(b), 30):
+            bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=1.1, depth=DECK_Z - 1.2, location=(PIER_X, py, (DECK_Z - 1.2) / 2))
+            bpy.context.object.name = 'ext_pier'; bpy.context.object.data.materials.append(M['pierc'])
+            box('ext_cap', CAP_X0, CAP_X1, py - 1.0, py + 1.0, DECK_Z - 1.3, DECK_Z, M['pierc'])
+        # ตึกเตี้ย/ต้นไม้สองข้าง (บล็อกเรียบ ไกลเกินกว่าจะเห็นรายละเอียด)
+        for side, fx in ((-1, FRONT_L), (1, FRONT_R)):
+            y = a
+            while y < b:
+                w_ = random.uniform(8, 20); h_ = random.choice((4.0, 7.5, 7.5, 10.9))
+                x0, x1 = (fx - 12, fx - 1) if side < 0 else (fx + 1, fx + 12)
+                box('ext_bldg', x0, x1, y, min(b, y + w_), 0, h_, random.choice(FAC)); y += w_ + random.uniform(0, 3)
+            box('ext_trees', fx + side * 13, fx + side * 30, a, b, 0, random.uniform(9, 12), M['leaf'])
+    # พื้นรอบนอก (กันเห็นขอบโลกใต้เส้นขอบฟ้า) เว้นช่วงที่มีฉากอยู่แล้ว
+    GND = flat('ground_far', (0.22, 0.24, 0.16, 1), 0.95)
+    for (x0, x1, y0_, y1_) in ((-600, FRONT_L - 45, Y0 - EXT, Y1 + EXT), (FRONT_R + 80, 600, Y0 - EXT, Y1 + EXT),
+                               (FRONT_L - 45, FRONT_R + 80, Y0 - EXT - 400, Y0 - EXT), (FRONT_L - 45, FRONT_R + 80, Y1 + EXT, Y1 + EXT + 400),
+                               (-600, 600, Y0 - EXT - 400, Y0 - EXT), (-600, 600, Y1 + EXT, Y1 + EXT + 400)):
+        if x1 > x0: plane('ext_ground', x0, x1, y0_, y1_, -0.05, GND)
+
+# ลบต้นแบบที่ไม่ได้อยู่ในฉาก (กัน export_game นำไปรวม)
+for o in list(_TPL.objects):
+    bpy.data.objects.remove(o, do_unlink=True)
+bpy.data.collections.remove(_TPL)
+# ---------------- กล้อง + เรนเดอร์ ----------------
+cam = bpy.data.objects.new('Cam', bpy.data.cameras.new('Cam')); sc.collection.objects.link(cam); sc.camera = cam
+cam.data.lens_unit = 'FOV'; cam.data.angle = math.radians(float(OPT.get('fov', 90))); cam.data.clip_end = 1500
+SHOTLIST = {
+    # เทียบกับ Street View จุดด่าน 1 (หันตามถนน 302°) และมองข้ามไปช่องกลับรถ/ร้านยาง
+    'sv_forward': ((-4.2, -4.0, 2.4), (-9.38, 15.32, 2.4)),
+    'sv_left': ((-4.2, -4.0, 2.4), (-23.52, 1.18, 2.6)),
+    'sv_65r': ((-4.2, -65.0, 2.4), (15.4, -68.5, 2.8)),
+    'sv_soi32': ((-4.2, -30.0, 2.4), (-23.0, -36.5, 2.8)),
+    'sv_150': ((-3.0, -150.0, 2.4), (-2.0, -170.0, 2.3)),
+    'sv_65': ((-4.2, -65.0, 2.4), (-7.0, -85.0, 3.4)),
+    'sv_back': ((-4.2, -4.0, 2.4), (-17.06, -19.32, 3.4)),
+    'sv_right': ((1.2, -4.0, 2.4), (31, 8, 3.0)),
+    'sv_tyreplus': ((28.7, 1.3, 2.5), (47.2, 8.8, 4.0)),
+    'sv_uturn': ((-2.5, 25.5, 2.5), (17.5, 27.5, 2.2)),
+    'pov_stop': ((1.2, -1.0, 1.38), (8, 20, 1.2)),
+}
+SHOT_EV = {'sv_uturn': 0.8, 'sv_forward': 0.2, 'pov_stop': 0.2}
+outdir = OPT.get('out', os.path.join(HERE, 'shots')); os.makedirs(outdir, exist_ok=True)
+times = []
+for name, (pos, look) in SHOTLIST.items():
+    if SHOTS != 'all' and name not in SHOTS.split(','):
+        continue
+    cam.location = pos
+    d = Vector(look) - Vector(pos); cam.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()
+    # ปรับรับแสงแบบกล้องจริง (auto exposure) : มุมที่อยู่ใต้สะพานเปิดรับแสงมากขึ้น เหมือน Street View
+    sc.view_settings.exposure = float(OPT.get('ev_' + name, OPT.get('ev', SHOT_EV.get(name, 0.0))))   # v7: ev=0 = เหมือนในเกม (lightmap อบที่ exposure 0)
+    sc.render.filepath = os.path.join(outdir, f'{name}.png')
+    t = time.time(); bpy.ops.render.render(write_still=True); times.append(f'{name} {time.time() - t:.1f}s')
+open(os.path.join(outdir, 'times.txt'), 'w').write('\n'.join(times))
+if OPT.get('save', '1') == '1':
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(HERE, 'junction.blend'))
+print('SIGN_OBJS', len(SIGN_OBJS), sorted({o.name.split('.')[0] for o in SIGN_OBJS}))
+print('DONE', times)

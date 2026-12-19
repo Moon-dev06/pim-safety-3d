@@ -1,0 +1,27 @@
+import asyncio, time
+from playwright.async_api import async_playwright
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'])
+        pg = await b.new_page(viewport={'width':1280,'height':720})
+        errs=[]; pg.on('pageerror', lambda e: errs.append(str(e)))
+        t=time.time()
+        await pg.goto('http://localhost:8765/index.html?startY=-30')
+        await pg.wait_for_function("window.__game && __game.state==='title'", timeout=90000)
+        print('loaded', time.time()-t, flush=True)
+        await pg.evaluate("document.querySelector('#intro .hit').click()")
+        await pg.wait_for_function("__game.state==='drive'", timeout=30000)
+        print('drive', flush=True)
+        r = await pg.evaluate("""(()=>{const g=__game; let k=0; for(;k<60*40;k++){ const Y=g.pos.Y; g.input.btn.brake = Y>-12?1:0; g.update(1/60); if(g.state!=='drive'&&g.state!=='creep')break; } return g.state+' k'+k+' Y'+g.pos.Y.toFixed(1)})()""")
+        print(r, errs, flush=True)
+        await pg.wait_for_timeout(5000)
+        print(await pg.evaluate("__game.state + ' ask hidden=' + document.getElementById('ask').hidden"), errs, flush=True)
+        await pg.wait_for_function("__game.state==='choose'", timeout=10000)
+        await pg.screenshot(path='/tmp/q.png'); print('shot q', flush=True)
+        t2=time.time(); await pg.evaluate("(()=>{__game.chosen=__game.level.choices.find(c=>c.correct); const t=performance.now(); const u=__game.renderLessonDiagram(); window.__u=u; return performance.now()-t})()"); print(await pg.evaluate("(()=>{const g=__game;const S=g.actorStart();const uY=(g.L.UTURN[0]+g.L.UTURN[1])/2;const p=g.pathFromBl(S.carLeft.X,S.carLeft.Y,0).straight(Math.max(1,uY-7-S.carLeft.Y));return 'len '+p.length+' at3 '+JSON.stringify(p.at(3))+' at10 '+JSON.stringify(p.at(10))})()")); print('diag', time.time()-t2, flush=True)
+        await pg.evaluate("void __game.showLesson()"); await pg.wait_for_timeout(2500); await pg.screenshot(path="/tmp/les2.png")
+        await pg.wait_for_timeout(2500)
+        await pg.screenshot(path='/tmp/les2.png')
+        print(errs)
+        await b.close()
+asyncio.run(main())

@@ -1,0 +1,11 @@
+<!doctype html><html><body><script type="module">
+import * as THREE from 'three';
+import { loadModels, instance, setSteerAngle } from '/src/world/assets.js';
+setSteerAngle(-0.78); await loadModels(); const v=instance('vespa'); v.updateMatrixWorld(true);
+const pts=[]; const p=new THREE.Vector3();
+v.traverse(m=>{ if(!m.isMesh) return; const a=m.geometry.attributes.position; for(let i=0;i<a.count;i+=1){ p.fromBufferAttribute(a,i).applyMatrix4(m.matrixWorld); if(p.y>0.9) pts.push([p.x,p.y,p.z,m.name]); } });
+const L=pts.reduce((a,b)=>b[0]<a[0]?b:a), R=pts.reduce((a,b)=>b[0]>a[0]?b:a), T=pts.reduce((a,b)=>b[1]>a[1]?b:a);
+// grip region: |x|>0.25
+const grip=(s)=>{const q=pts.filter(t=>s*t[0]>0.22 && t[3]!=='x'); const xs=q.map(t=>t[0]),ys=q.map(t=>t[1]),zs=q.map(t=>t[2]); const f=a=>[Math.min(...a).toFixed(3),Math.max(...a).toFixed(3)]; return {x:f(xs),y:f(ys),z:f(zs),n:q.length};};
+window.__o=JSON.stringify({L,R,T,gl:grip(-1),gr:grip(1)}); document.title='done';
+</script></body></html>

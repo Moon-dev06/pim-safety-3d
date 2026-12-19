@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-real/
+dist-single/
+.DS_Store
+Thumbs.db
+.claude/
+assetmap.artifact.json
+.gemini/
+.env

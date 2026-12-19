@@ -1,0 +1,113 @@
+/* หน้าตาตาม Storyboard (มุมคนขี่) */
+
+/* กล่องที่คงอัตราส่วนภาพ 16:9 แบบเต็มจอ (cover) ใช้กับภาพจาก Storyboard */
+.fit { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: min(100vw, calc(100vh * var(--ar, 1.7857))); height: min(100vh, calc(100vw / var(--ar, 1.7857))); }
+.fit > img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.fit .hit { position: absolute; background: transparent; border-radius: 1.2vw; }
+.fit .hit:focus-visible { outline: 3px solid #fff; }
+
+#intro, #lesson { position: fixed; inset: 0; z-index: 25; background: #0b1630; overflow: hidden; animation: fadeIn 0.4s ease-out; }
+#intro .fit { --ar: 1.7933; }
+/* ปุ่ม "เริ่มต้นการทดสอบ" อยู่ในภาพที่ (300,428)-(716,526) ของภาพ 1015×566 */
+#intro .hit { left: 29.6%; top: 75.6%; width: 41%; height: 17.4%; animation: introGlow 1.2s ease-in-out infinite alternate; }
+@keyframes introGlow { from { box-shadow: 0 0 0 0 rgba(255, 255, 255, 0); } to { box-shadow: 0 0 2.4vw 0.2vw rgba(120, 200, 255, 0.55); } }
+
+/* ---------- กรอบโฮโลแกรม PIM ---------- */
+#board, #ask { position: fixed; inset: 0; pointer-events: none; z-index: 12; animation: fadeIn 0.35s ease-out; }
+.holo {
+  position: absolute; left: 50%; top: 9%; transform: translateX(-50%);
+  width: calc(var(--u) * 66); padding: calc(var(--u) * 7.6) calc(var(--u) * 3) calc(var(--u) * 3.2);
+  border-radius: calc(var(--u) * 2.2);
+  background: linear-gradient(180deg, rgba(160, 225, 255, 0.16), rgba(40, 120, 170, 0.22));
+  border: calc(var(--u) * 0.35) solid rgba(110, 235, 255, 0.95);
+  box-shadow: 0 0 calc(var(--u) * 1.6) rgba(80, 220, 255, 0.85), inset 0 0 calc(var(--u) * 1.4) rgba(80, 220, 255, 0.55);
+  backdrop-filter: blur(1.5px);
+}
+.holo::before { /* เส้นแบ่งใต้โลโก้ */
+  content: ''; position: absolute; left: calc(var(--u) * 2.6); right: calc(var(--u) * 2.6); top: calc(var(--u) * 6.4);
+  height: 2px; background: rgba(230, 250, 255, 0.95); box-shadow: 0 0 8px rgba(120, 230, 255, 0.9);
+}
+.pim {
+  position: absolute; left: calc(var(--u) * 3); top: calc(var(--u) * -2.2);
+  font-family: 'Prompt', sans-serif; font-weight: 700; font-style: italic; font-size: calc(var(--u) * 6.2); line-height: 1;
+  letter-spacing: calc(var(--u) * 0.1);
+  background: linear-gradient(180deg, #ffffff 0%, #d9dce6 38%, #8d8fa6 52%, #e9eaf2 70%, #b7b2d6 100%);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  -webkit-text-stroke: calc(var(--u) * 0.22) #3a1a6e;
+  filter: drop-shadow(0 calc(var(--u) * 0.3) 0 #2a0f55) drop-shadow(0 0 calc(var(--u) * 0.6) rgba(160, 90, 255, 0.7));
+}
+.pim::before { /* เส้นความเร็วสีแดง */
+  content: ''; position: absolute; right: 100%; top: 35%; width: calc(var(--u) * 4); height: calc(var(--u) * 1.6); margin-right: calc(var(--u) * 0.2);
+  background: repeating-linear-gradient(180deg, #ff3b3b 0 calc(var(--u) * 0.3), transparent calc(var(--u) * 0.3) calc(var(--u) * 0.55));
+  transform: skewX(-25deg); opacity: 0.9;
+}
+.stripes { position: absolute; left: calc(var(--u) * 25); top: calc(var(--u) * 2.4); display: flex; gap: calc(var(--u) * 0.8); }
+.stripes i { width: calc(var(--u) * 2.4); height: calc(var(--u) * 1.8); background: #29d4f0; transform: skewX(-25deg); box-shadow: 0 0 6px rgba(40, 220, 255, 0.9); }
+.stripes i:nth-child(n + 4) { opacity: 0.75; }
+#board .txt {
+  font-family: 'Prompt', sans-serif; font-weight: 700; font-size: calc(var(--u) * 5.2); text-align: center; color: #fff;
+  text-shadow: 0 calc(var(--u) * 0.25) calc(var(--u) * 0.6) rgba(0, 40, 70, 0.85);
+}
+
+/* คำถาม: กรอบขาวข้างพี่วินัย */
+#ask .holo.light {
+  left: 8%; top: 12%; transform: none; width: calc(var(--u) * 58);
+  padding: calc(var(--u) * 7.6) calc(var(--u) * 2.4) calc(var(--u) * 2.4);
+  background: linear-gradient(180deg, rgba(120, 150, 190, 0.55), rgba(70, 100, 140, 0.55));
+}
+#ask .txt {
+  background: #fff; border-radius: calc(var(--u) * 1.8); padding: calc(var(--u) * 4.4) calc(var(--u) * 3);
+  text-align: center; font-family: 'Prompt', sans-serif; font-weight: 600; line-height: 1.35; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.8);
+}
+#ask .l1 { display: block; color: #1e5fa8; font-size: calc(var(--u) * 5); }
+#ask .l2 { display: block; color: #111; font-size: calc(var(--u) * 5); }
+#ask .winai { position: absolute; right: 4%; bottom: 0; height: 88vh; max-height: calc(var(--u) * 88); filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.35)); animation: winaiIn 0.45s ease-out; }
+@keyframes winaiIn { from { transform: translateY(12%); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* ---------- จุดเสี่ยง A/B/C: วงแดงหนา + ตัวอักษรแดง แบบ Storyboard ---------- */
+.hotspot {
+  border: calc(var(--u) * 0.6) solid #ec1c24 !important; box-shadow: none !important;
+  animation: ringSB 0.9s ease-in-out infinite alternate;
+}
+@keyframes ringSB { from { transform: scale(1); } to { transform: scale(1.04); } }
+.hotspot b {
+  font-family: 'Prompt', sans-serif !important; font-weight: 400 !important; color: #ec1c24 !important;
+  font-size: calc(var(--u) * 7) !important; -webkit-text-stroke: 0 !important; left: 10% !important; top: calc(var(--u) * -8) !important;
+  text-shadow: 0 0 calc(var(--u) * 0.5) rgba(255, 255, 255, 0.6);
+}
+
+/* ---------- ป๊อปอัปตอบผิด: กระจกขาว ขอบเรืองแดง (ฉาก 6) ---------- */
+#modal:has(.card.wrong) { background: rgba(0, 0, 0, 0.12); }
+.card.wrong {
+  width: min(62vw, calc(var(--u) * 62)); background: rgba(255, 255, 255, 0.78); backdrop-filter: blur(4px);
+  border: calc(var(--u) * 0.45) solid rgba(255, 70, 70, 0.95);
+  box-shadow: 0 0 calc(var(--u) * 2.4) rgba(255, 40, 40, 0.8), inset 0 0 calc(var(--u) * 2) rgba(255, 60, 60, 0.45);
+  padding: calc(var(--u) * 5) calc(var(--u) * 4) calc(var(--u) * 3.4);
+}
+.card.wrong::before, .card.wrong::after { display: none; }
+.card.wrong .main { color: #e11d24; font-weight: 700; font-size: calc(var(--u) * 4); }
+.card.wrong .sec { color: #444; font-weight: 600; font-family: 'Prompt', sans-serif; font-size: calc(var(--u) * 3.4); margin-top: calc(var(--u) * 3.2); }
+
+/* มาสคอตในการ์ดอื่นๆ ใช้ภาพพี่วินัยจาก Storyboard */
+.card .mascot {
+  width: calc(var(--u) * 22); height: calc(var(--u) * 27); border-radius: 0; border: 0; box-shadow: none;
+  background: var(--winai) center bottom / contain no-repeat;
+}
+.card .mascot span { display: none; }
+
+/* ---------- การ์ดความรู้ (ฉาก 8) ---------- */
+#lesson .fit { --ar: 1.785; }
+/* กรอบข้อความในภาพ: (45,52)-(430,392) ของ 1096×614 */
+#lesson .ltext {
+  position: absolute; left: 4.1%; top: 8.5%; width: 35.2%; height: 55.4%; background: #fff; color: #111;
+  font-family: 'Prompt', sans-serif; font-weight: 600; font-size: calc(min(100vw, 178.5vh) * 0.0192); line-height: 1.45; padding: 0.4% 0.8%;
+  display: flex; align-items: center; overflow: hidden; border-radius: 0.4vw;
+}
+#lesson .fit { font-size: 0; }
+#lesson .next { left: 26.3%; top: 73.6%; width: 15.9%; height: 6.7%; }
+#lesson .next:hover { box-shadow: 0 0 1.4vw rgba(140, 255, 160, 0.7); }
+
+/* HUD ระหว่างเลือก: ไม่บังวงจุดเสี่ยง */
+#hud.choosing .hud-tl { opacity: 0.5; }
+#hud.asking .hud-tl, #hud.asking .hud-tc { visibility: hidden; }

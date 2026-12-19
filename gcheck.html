@@ -1,0 +1,18 @@
+<!doctype html><html><body style="margin:0"><script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+const r=new THREE.WebGLRenderer({antialias:true}); r.setSize(1500,700); r.setScissorTest(true); document.body.appendChild(r.domElement);
+const s=new THREE.Scene(); s.background=new THREE.Color(0x8ab); s.environment=new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment()).texture;
+const l=new GLTFLoader(); l.setMeshoptDecoder(MeshoptDecoder);
+const g=await l.loadAsync('/src/assets/models/pov_gloves44.glb'); s.add(g.scene);
+const info=[]; g.scene.updateMatrixWorld(true);
+g.scene.traverse(c=>{ if(c.isMesh){ const b=new THREE.Box3().setFromObject(c); info.push(c.name+' '+c.type+' min'+b.min.toArray().map(v=>v.toFixed(1))+' max'+b.max.toArray().map(v=>v.toFixed(1)) + ' anim?'); if(/cross/.test(c.name)) c.visible=false;} });
+info.push('anims:'+g.animations.map(a=>a.name+':'+a.duration.toFixed(1)).join(','));
+const b=new THREE.Box3().setFromObject(g.scene); const c=b.getCenter(new THREE.Vector3()); const R=b.getSize(new THREE.Vector3()).length()*0.6;
+s.add(new THREE.AxesHelper(R));
+const cams=[[0,0,R*3],[R*3,0,0],[0,R*3,0.01],[0, R*0.2, -R*0.01]];
+cams.forEach((p,i)=>{ const cam=i<3?new THREE.OrthographicCamera(-R,R,R*700/375/2*1.0,-R*700/375/2,0.01,R*20):new THREE.PerspectiveCamera(70,375/700,0.01,R*20); cam.position.set(c.x+p[0],c.y+p[1],c.z+p[2]); if(i==3){cam.position.set(0,0,0); cam.lookAt(0,0,-1);} else cam.lookAt(c); r.setViewport(i*375,0,375,700); r.setScissor(i*375,0,375,700); r.render(s,cam); });
+window.__info=info; document.title='done';
+</script></body></html>

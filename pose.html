@@ -1,0 +1,18 @@
+<!doctype html><html><body style="margin:0"><script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { loadModels, instance, poseRider, RIDE_POSE } from '/src/world/assets.js';
+const P = new URLSearchParams(location.search);
+const pose = JSON.parse(JSON.stringify(RIDE_POSE));
+for (const k of Object.keys(pose)) if (P.get(k)) pose[k] = P.get(k).split(',').map(Number);
+const r = new THREE.WebGLRenderer({antialias:true}); r.setSize(1200,500); document.body.appendChild(r.domElement);
+const s = new THREE.Scene(); s.background=new THREE.Color(0x8ab); s.environment = new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment()).texture;
+s.add(new THREE.DirectionalLight(0xffffff,2).translateY(5).translateX(3));
+await loadModels();
+const mk = (x, rotY) => { const g=new THREE.Group(); const bike=instance('dio',{tint:0xf4c20d}); const rider=instance('eric'); const bn=poseRider(rider,pose); window.__bones=Object.keys(bn); window.__rider=rider;
+  rider.position.set(Number(P.get('rx')||0), Number(P.get('ry')||0), Number(P.get('rz')||0)); g.add(bike, rider); g.position.x=x; g.rotation.y=rotY; s.add(g); return g; };
+mk(-1.6, Math.PI/2); // side view (front to the left)
+mk(1.6, Math.PI);    // rear view
+const cam = new THREE.PerspectiveCamera(30, 1200/500, 0.1, 100); cam.position.set(0,1.1,9); cam.lookAt(0,0.9,0);
+r.render(s,cam); document.title='done';
+</script></body></html>

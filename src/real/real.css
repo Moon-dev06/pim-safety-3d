@@ -1,0 +1,53 @@
+/* ฉากจริง: แถบโหลด + มาตรวัดการทรงตัว */
+#loading { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  background: #0b1630; color: #fff; font: 600 18px 'Prompt', sans-serif; }
+#loading i { display: block; width: min(60vw, 420px); height: 8px; border-radius: 4px; background: rgba(255,255,255,0.15); overflow: hidden; }
+#loading s { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #3ddc84, #b6f36b); transition: width 0.2s; }
+#leanMeter { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 12;
+  width: min(42vw, 320px); height: 14px; border-radius: 7px; background: rgba(10, 20, 40, 0.55); border: 1px solid rgba(255,255,255,0.35); cursor: pointer; }
+#leanMeter .zone { position: absolute; top: 0; bottom: 0; width: 15%; background: rgba(231, 76, 60, 0.55); }
+#leanMeter .zone.l { left: 0; border-radius: 7px 0 0 7px; }
+#leanMeter .zone.r { right: 0; border-radius: 0 7px 7px 0; }
+#leanMeter b { position: absolute; top: -5px; width: 6px; height: 24px; margin-left: -3px; left: 50%; border-radius: 3px; background: #fff; box-shadow: 0 0 6px rgba(0,0,0,0.5); transition: background 0.15s; }
+#leanMeter b.danger { background: #ff5a4a; }
+#leanMeter::after { content: ''; position: absolute; left: 50%; top: 2px; bottom: 2px; width: 2px; margin-left: -1px; background: rgba(255,255,255,0.4); }
+.credits { margin-top: 10px; text-align: left; font-size: 12px; }
+.credits ul { margin: 6px 0; padding-left: 18px; }
+
+/* ภาพมุมบนของแยกจริงในเกม วางทับช่องภาพประกอบของการ์ดความรู้ */
+#lesson .ldiag { position: absolute; left: 39.4%; top: 9.1%; width: 23.9%; height: 53.7%; object-fit: cover; border-radius: 0.3vw; }
+/* คำแนะนำไว้ใต้ป้ายนำทางด้านบน ไม่บังถุงมือ/แฮนด์ (tester03 G-44: เดิมอยู่ล่างกลาง บังมือทั้งสองข้าง 6 วิแรก) */
+#hint { top: calc(var(--u) * 15); bottom: auto !important; z-index: 13; }
+/* ระหว่างป้ายคำถาม/กระดาน PIM ให้ซ่อนหน้าปัดความเร็ว (ป้าย PIM ทับหน้าปัดบนจอมือถือ) */
+body:has(#ask:not([hidden])) #speedVal, body:has(#board:not([hidden])) #speedVal { visibility: hidden; }
+body:has(#ask:not([hidden])) .gauge, body:has(#board:not([hidden])) .gauge,
+body:has(#ask:not([hidden])) #limitSign, body:has(#board:not([hidden])) #limitSign { visibility: hidden; }
+/* เส้นความเร็วรอบขอบจอ (A+B): เส้นรัศมีบางๆ จางเข้ากลางจอ ไม่บังถนนตรงหน้า */
+#speedlines {
+  position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.25s; z-index: 2;
+  background: repeating-conic-gradient(from 0deg at 50% 46%, rgba(255,255,255,0.0) 0deg 2.2deg, rgba(255,255,255,0.85) 2.35deg 2.65deg, rgba(255,255,255,0.0) 2.8deg 7deg);
+  /* เว้นครึ่งล่าง (มือ แขน หน้ารถ) — tester03 r5 G-59 */
+  -webkit-mask-image: radial-gradient(ellipse 62% 58% at 50% 46%, transparent 55%, #000 100%), linear-gradient(#000 0%, #000 52%, transparent 68%);
+  -webkit-mask-composite: source-in;
+  mask-image: radial-gradient(ellipse 62% 58% at 50% 46%, transparent 55%, #000 100%), linear-gradient(#000 0%, #000 52%, transparent 68%);
+  mask-composite: intersect;
+  mix-blend-mode: screen;
+  animation: speedlines 0.18s steps(3) infinite; /* เส้นสั่นไหว ไม่เป็นลายนิ่ง */
+}
+@keyframes speedlines { 0% { transform: rotate(0deg) scale(1); } 50% { transform: rotate(1.3deg) scale(1.02); } 100% { transform: rotate(-1.1deg) scale(1.01); } }
+/* หน้าเครดิต (dev03 r2): ลิงก์เล็กมุมล่างขวาของหน้าเริ่มเกม + กล่องรายการเครดิต */
+#intro .intro-credit { position: absolute; right: max(12px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); z-index: 3;
+  padding: 6px 14px; border: 1px solid rgba(255,255,255,0.45); border-radius: 99px; background: rgba(8, 18, 40, 0.55); color: #fff;
+  font: 600 13px 'Prompt', sans-serif; cursor: pointer; }
+#creditsReal { position: fixed; inset: 0; z-index: 45; display: grid; place-items: center; background: rgba(5, 15, 30, 0.7); font-family: Sarabun, Prompt, sans-serif; }
+#creditsReal[hidden] { display: none; }
+#creditsReal .cr-card { width: min(92vw, 640px); max-height: 86vh; overflow: auto; background: #fff; color: #1d2733; border-radius: 16px; padding: 18px 22px; box-shadow: 0 20px 60px rgba(0,0,0,0.4); }
+#creditsReal h2 { font-family: Prompt, sans-serif; margin: 0 0 6px; font-size: 20px; }
+#creditsReal h3 { font-family: Prompt, sans-serif; margin: 10px 0 4px; font-size: 15px; color: #2c4a6e; }
+#creditsReal ul { padding-left: 18px; margin: 0 0 6px; line-height: 1.4; font-size: 14px; }
+#creditsReal li { margin-bottom: 6px; }
+#creditsReal li span { font-size: 12px; color: #556; }
+#creditsReal li span.u { word-break: break-all; color: #778; }
+#creditsReal .btn { display: block; margin: 10px auto 0; background: #1f8f4e; color: #fff; border: 0; border-radius: 99px; padding: 9px 34px; font: 600 15px Prompt, sans-serif; cursor: pointer; }
+/* t01r7: ปุ่ม "ปิด" ในหน้าเครดิตต้องเห็นเสมอ ไม่ต้องเลื่อน */
+#creditsReal .cr-card [data-close] { position: sticky; bottom: 0; display: block; margin: 10px auto 0; box-shadow: 0 -10px 0 10px #fff; }

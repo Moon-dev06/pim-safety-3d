@@ -1,0 +1,17 @@
+<!doctype html><html><body style="margin:0"><script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { loadModels, instance } from '/src/world/assets.js';
+const r = new THREE.WebGLRenderer({antialias:true}); r.setSize(1500,700); r.setScissorTest(true); document.body.appendChild(r.domElement);
+const s = new THREE.Scene(); s.background=new THREE.Color(0x8ab); s.environment = new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment()).texture;
+s.add(new THREE.DirectionalLight(0xffffff,2).translateY(10).translateX(5));
+await loadModels();
+const names=['city','dmax','hiace','dio']; const sizes={};
+names.forEach((n,i)=>{ const o=instance(n); o.position.x=-9+i*6; s.add(o); sizes[n]=o.userData.size.toArray().map(v=>+v.toFixed(2)); });
+s.add(new THREE.ArrowHelper(new THREE.Vector3(0,0,-1), new THREE.Vector3(13,0.1,2), 4, 0xff0000));
+const top = new THREE.OrthographicCamera(-15,15,3.5,-3.5,0.1,200); top.position.set(0,30,0); top.up.set(0,0,-1); top.lookAt(0,0,0);
+const side = new THREE.OrthographicCamera(-15,15,3.5,-3.5,0.1,200); side.position.set(0,1,-30); side.lookAt(0,1,0); // looking from the front (-z)
+r.setViewport(0,350,1500,350); r.setScissor(0,350,1500,350); r.render(s,top);
+r.setViewport(0,0,1500,350); r.setScissor(0,0,1500,350); r.render(s,side);
+window.__sizes=sizes; document.title='done';
+</script></body></html>

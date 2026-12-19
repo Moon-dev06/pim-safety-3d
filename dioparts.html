@@ -1,0 +1,7 @@
+<!doctype html><html><body><script type="module">
+import * as THREE from 'three';
+import { loadModels, instance } from '/src/world/assets.js';
+await loadModels(); const o=instance('dio'); o.updateMatrixWorld(true); const out=[];
+o.traverse(c=>{ if(c.isMesh){ const b=new THREE.Box3().setFromObject(c); const s=b.getSize(new THREE.Vector3()), m=b.getCenter(new THREE.Vector3()); out.push(c.name+' c='+m.toArray().map(v=>v.toFixed(2))+' s='+s.toArray().map(v=>v.toFixed(2))+' v='+c.geometry.attributes.position.count);} });
+window.__o=out; document.title='done';
+</script></body></html>

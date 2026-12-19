@@ -1,0 +1,1 @@
+{"main": [0.1, 900, 72.96766542586337], "vm": [0.12, 20], "rear": [0.5, 300], "log": false, "depthBits": 24, "npcs": 2, "actors": ["carLeft", "motoLeft", "carOpposite"]}

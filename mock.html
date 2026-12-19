@@ -1,0 +1,66 @@
+<!doctype html><html><head><style>body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style></head><body><script type="module">
+import * as THREE from 'three';
+import { loadModels, instance, setSteerAngle } from '/src/world/assets.js';
+import { PovStage } from '/src/pov/Stage.js';
+import plateUrl from '/src/assets/photos/l1_choice.jpg';
+const P = new URLSearchParams(location.search);
+const num = (k, d) => (P.has(k) ? Number(P.get(k)) : d);
+const W = num('w', 1280), H = num('h', 720);
+const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+r.setSize(W, H); r.outputColorSpace = THREE.SRGBColorSpace; r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.0;
+r.shadowMap.enabled = true; document.body.appendChild(r.domElement);
+const scene = new THREE.Scene();
+const { RoomEnvironment } = await import('three/examples/jsm/environments/RoomEnvironment.js');
+scene.environment = new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.7;
+scene.add(new THREE.HemisphereLight(0xdfe8f5, 0x8a8478, 0.9));
+const sun = new THREE.DirectionalLight(0xfff2dd, 2.2); sun.position.set(-30, 40, 25); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40, far: 200 });
+scene.add(sun, sun.target);
+const stage = new PovStage(scene);
+const tex = await new THREE.TextureLoader().loadAsync(plateUrl);
+stage.setPlate(tex, { hfov: num('hfov', 90), horizon: num('hz', 0.455), eyeH: num('eye', 1.38), cut: num('cut', 0.7) });
+stage.resize(W / H);
+if (P.has('steer')) setSteerAngle(num('steer', -0.445));
+await loadModels();
+// สกู๊ตเตอร์ผู้เล่น
+globalThis.__noIdle = P.has('noidle');
+const { buildRig } = await import('/src/pov/rig.js');
+const v = buildRig(stage, tex);
+stage.setRigView({ eyeH: num('eh', 1.38), eyeZ: num('ez', 0.42), pitch: num('pitch', -17), fov: num('rfov', 66) });
+const g = null;
+v.traverse((m) => { if (m.isMesh) { m.castShadow = true; } });
+// รถ A/B/C บนจุดเดิมในภาพ
+const put = (name, px, py, rotY, tint) => {
+  const o = instance(name, { tint }); const p = stage.imageToGround(px, py);
+  o.position.copy(p); o.rotation.y = rotY; scene.add(o); return o;
+};
+const A = put('city', num('ax', 60), num('ay', 362), -Math.PI / 2 + 0.25, 0xf2f2f2);
+const { makeBike } = await import('/src/world/vehicles.js');
+const B = makeBike({ body: 0x2c7be5, helmet: 0xffffff }); B.position.copy(stage.imageToGround(num('bx', 413), num('by', 352))); scene.add(B);
+const C = put('city', num('cx', 692), num('cy', 338), Math.PI, 0x1c1f26);
+scene.updateMatrixWorld(true); const vb=new THREE.Box3().setFromObject(v); window.__pos = { arms: window.__arms, vb:[vb.min.toArray().map(x=>+x.toFixed(2)),vb.max.toArray().map(x=>+x.toFixed(2))], cam: stage.camera.getWorldPosition(new THREE.Vector3()).toArray(), fov: stage.camera.fov, near: stage.camera.near, vsize: v.userData.size.toArray(), g: g? new THREE.Box3().setFromObject(g).max.toArray():null, A: A.position.toArray(), B: B.position.toArray(), C: C.position.toArray() };
+sun.target.position.set(0, 0, -15);
+stage.render(r);
+if (P.has('ui')) {
+  const { visibleBox } = await import('/src/world/assets.js');
+  const css = document.createElement('style');
+  css.textContent = `.ov{position:fixed;border:6px solid #e8141b;border-radius:50%}
+  .ov b{position:absolute;left:12%;top:-1.25em;font:400 64px/1 Prompt,Arial;color:#e8141b}
+  .timer{position:fixed;left:50%;top:18px;transform:translateX(-50%);width:84px;height:84px;border-radius:50%;background:rgba(10,25,45,.7);border:5px solid #2fd27a;color:#fff;font:700 40px/74px Prompt,Arial;text-align:center}
+  .hearts{position:fixed;right:20px;top:18px;font-size:30px;letter-spacing:2px}`;
+  document.head.appendChild(css);
+  stage.camera.updateMatrixWorld();
+  for (const [k, o] of [['A', A], ['B', B], ['C', C]]) {
+    const b = visibleBox(o); let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) {
+      const v = new THREE.Vector3(x, y, z).project(stage.camera); const sx = (v.x * .5 + .5) * W, sy = (-v.y * .5 + .5) * H;
+      x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); y0 = Math.min(y0, sy); y1 = Math.max(y1, sy); }
+    x0 = Math.max(x0, 6); x1 = Math.min(x1, W - 6); const pw = (x1 - x0) * 0.12, ph = (y1 - y0) * 0.22;
+    const d = document.createElement('div'); d.className = 'ov'; Object.assign(d.style, { left: (x0 - pw) + 'px', top: (y0 - ph) + 'px', width: (x1 - x0 + 2 * pw) + 'px', height: (y1 - y0 + 2 * ph) + 'px' });
+    d.innerHTML = '<b>' + k + '</b>'; document.body.appendChild(d);
+  }
+  document.body.insertAdjacentHTML('beforeend', '<div class="timer">5</div><div class="hearts">❤️❤️❤️❤️❤️</div>');
+}
+document.title = 'done';
+</script></body></html>

@@ -1,0 +1,28 @@
+# แก้ชุดทดสอบความเร็วเกิน/คีย์บอร์ดให้อยู่ในเลนจริง (X=-1.6 ที่จุดเริ่ม)
+import json
+from t1lib2 import *
+async def go(p):
+    t = await T(p, '').open()
+    await t.start(); await t.ev(FREEZE)
+    sp = await t.ev("""(()=>{const g=__game; const s0=g.score; let k=0, w='', tOver=null; for(;k<60*25;k++){ g.input.btn.accel=1; window.__upd(1/60); const e=document.getElementById('warning'); if(g.v*3.6>60.5 && tOver===null) tOver=+(k/60).toFixed(2); if(!e.hidden&&e.innerText&&!w) w=e.innerText; if(g.pos.Y>-40||g.state!=='drive') break;} g.input.btn.accel=0;
+      return {tOver, vmax:+(g.v*3.6).toFixed(1), warn:w, dScore:+(g.score-s0).toFixed(1), Y:+g.pos.Y.toFixed(1), X:+g.pos.X.toFixed(2), state:g.state, speedVal:document.getElementById('speedVal').innerText};})()""")
+    print('SPEEDING', json.dumps(sp, ensure_ascii=False), flush=True)
+    await t.shot('F_speeding', 300)
+    await t.ev("(()=>{const g=__game; g.resetLevel(); g.startDrive();})()")
+    k0 = await t.ev(STEP, [1, None, None])
+    await t.pg.keyboard.down('ArrowUp'); k1 = await t.ev(STEP, [60, None, None]); await t.pg.keyboard.up('ArrowUp')
+    await t.pg.keyboard.down('ArrowRight'); k2 = await t.ev(STEP, [30, None, None]); await t.pg.keyboard.up('ArrowRight')
+    k2b = await t.ev(STEP, [90, None, None])
+    await t.pg.keyboard.down('ArrowLeft'); k2c = await t.ev(STEP, [30, None, None]); await t.pg.keyboard.up('ArrowLeft')
+    await t.pg.keyboard.down(' '); k3 = await t.ev(STEP, [60, None, None]); await t.pg.keyboard.up(' ')
+    print('KEYS start', k0, '\n up1s', k1, '\n right0.5s', k2, '\n release1.5s', k2b, '\n left0.5s', k2c, '\n space1s', k3, flush=True)
+    # รถ A/B โผล่ขึ้นมากลางถนนตรงหน้าไหม (ก่อน/หลัง Y=-95)
+    await t.ev("(()=>{const g=__game; g.resetLevel(); g.pos={X:-0.8,Y:-97.5}; g.syncPlayer(); g.startDrive();})()")
+    a = await t.ev(STEP, [6, None, None]); vis0 = await t.ev("[__game.actors.carLeft.visible, __game.actors.motoLeft.visible, __game.pos.Y]")
+    await t.shot('F_spawn_before', 600)
+    a = await t.ev(STEP, [24, None, None]); vis1 = await t.ev("[__game.actors.carLeft.visible, __game.actors.motoLeft.visible, __game.pos.Y, __game.npcs.filter(n=>n.actor).map(n=>+(n.Y-__game.pos.Y).toFixed(1))]")
+    await t.shot('F_spawn_after', 600)
+    print('SPAWN before', vis0, 'after', vis1, flush=True)
+    print('CONSOLE', [c for c in t.cons if 'GPU stall' not in c], 'ERRS', t.errs, flush=True)
+    await t.close()
+run(go)

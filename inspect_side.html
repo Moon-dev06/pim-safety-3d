@@ -1,0 +1,26 @@
+<!doctype html><html><body style="margin:0;background:#888"><script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+const r = new THREE.WebGLRenderer({antialias:true}); r.setSize(1500,600); document.body.appendChild(r.domElement);
+const s = new THREE.Scene(); s.background=new THREE.Color(0x9aa); s.environment = new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment()).texture;
+s.add(new THREE.DirectionalLight(0xffffff,2).translateY(10).translateX(5));
+const cam = new THREE.OrthographicCamera(-15,15,6,-6,0.1,200); cam.position.set(40,2,0); cam.lookAt(0,2,0);
+const l = new GLTFLoader(); l.setMeshoptDecoder(MeshoptDecoder);
+const names=['city','dmax','dio','eric','hiace']; const info={};
+let i=0;
+for (const n of names) {
+  const g = await l.loadAsync(`/src/assets/models/${n}.glb`);
+  const o = g.scene; o.traverse(c=>{ if(c.isMesh && /shadow/i.test(c.name+ (c.material&&c.material.name||''))) c.visible=false; });
+  const box = new THREE.Box3().setFromObject(o, true); const sz = box.getSize(new THREE.Vector3());
+  const bones=[]; o.traverse(c=>{ if(c.isBone) bones.push(c.name); });
+  info[n]={size:[sz.x,sz.y,sz.z].map(v=>+v.toFixed(2)), min:[box.min.x,box.min.y,box.min.z].map(v=>+v.toFixed(2)), bones: bones.slice(0,80), anims:g.animations.map(a=>a.name)};
+  const k = 4.5/Math.max(sz.x,sz.z); o.scale.setScalar(k);
+  const b2=new THREE.Box3().setFromObject(o, true); const c=b2.getCenter(new THREE.Vector3());
+  o.rotation.y = 0; o.position.set(-c.x, -b2.min.y-3, 12-i*6 - c.z); s.add(o); i++;
+}
+// arrow pointing -z (game forward) for reference
+s.add(new THREE.ArrowHelper(new THREE.Vector3(0,0,-1), new THREE.Vector3(14,0,3), 4, 0xff0000));
+r.render(s,cam); window.__info=info; document.title='done';
+</script></body></html>

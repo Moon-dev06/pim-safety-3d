@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>PIM Safety Challenge — 3D</title>
+  <link rel="icon" href="data:," />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;600;700&family=Sarabun:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./src/style.css" />
+  <link rel="stylesheet" href="./src/pov.css" />
+</head>
+<body>
+  <div id="app">
+    <div id="stage"></div>
+
+    <!-- HUD ระหว่างขับ -->
+    <div id="hud" hidden>
+      <div class="hud-tl">
+        <div class="gauge"><b id="speedVal">0</b><span>km/h</span></div>
+        <div id="limitSign" class="limit"><span id="limitVal">60</span></div>
+      </div>
+      <div class="hud-tc">
+        <div id="levelTitle"></div>
+        <div id="nav" hidden></div>
+      </div>
+      <div class="hud-tr">
+        <div id="hearts" aria-label="หัวใจ"></div>
+        <div id="score"></div>
+      </div>
+      <div id="warning" hidden></div>
+      <div id="hint" hidden></div>
+    </div>
+
+    <!-- ปุ่มบนจอ (มือถือ) -->
+    <div id="touch" hidden>
+      <button id="btnLeft" class="tbtn" aria-label="เลนซ้าย">◀</button>
+      <button id="btnRight" class="tbtn" aria-label="เลนขวา">▶</button>
+      <button id="btnAccel" class="tbtn accel"></button>
+      <button id="btnBrake" class="tbtn brake"></button>
+      <button id="modeBtn" class="mode"></button>
+    </div>
+
+    <!-- ช่วงเลือกจุดเสี่ยง -->
+    <div id="hotspots"></div>
+    <div id="timer" hidden>
+      <svg viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="44" /><circle id="timerArc" class="arc" cx="50" cy="50" r="44" /></svg>
+      <span id="timerVal"></span>
+    </div>
+    <div id="question" hidden>
+      <div class="mascot"><span></span></div>
+      <div class="bubble" id="questionText"></div>
+    </div>
+    <div id="caption" hidden></div>
+
+    <!-- ฉาก 1: หน้าเริ่มเกม (ภาพจาก Storyboard ปุ่มอยู่ในภาพ) -->
+    <div id="intro" hidden>
+      <div class="fit"><img alt="PIM Safety Challenge" /><button class="hit" aria-label="เริ่มต้นการทดสอบ"></button></div>
+    </div>
+    <!-- กรอบหัวข้อแบบโฮโลแกรม (ฉาก 2) / คำถามจากพี่วินัย (ฉาก 4) -->
+    <div id="board" hidden><div class="holo"><div class="pim">PIM</div><div class="stripes"><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="txt"></div></div></div>
+    <div id="ask" hidden><div class="holo light"><div class="pim">PIM</div><div class="txt"><span class="l1"></span><span class="l2"></span></div></div><img class="winai" alt="พี่วินัย" /></div>
+    <!-- ฉาก 8: การ์ดความรู้ (พื้นหลังจาก Storyboard + ข้อความจริง) -->
+    <div id="lesson" hidden><div class="fit"><img alt="" /><div class="ltext"></div><button class="hit next" aria-label="ถัดไป"></button></div></div>
+
+    <div id="flash"></div>
+    <div id="modal" hidden></div>
+    <div id="toast" hidden></div>
+    <div id="debug" hidden></div>
+
+    <div id="rotate"><div class="icon">📱</div><p></p></div>
+    <div id="sr" class="sr-only" aria-live="polite"></div>
+  </div>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

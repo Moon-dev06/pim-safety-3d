@@ -1,0 +1,17 @@
+<!doctype html><html><body style="margin:0"><script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+const r=new THREE.WebGLRenderer({antialias:true}); r.setSize(1600,600); r.setScissorTest(true); document.body.appendChild(r.domElement);
+const s=new THREE.Scene(); s.background=new THREE.Color(0x8ab); s.environment=new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment()).texture;
+const l=new GLTFLoader(); l.setMeshoptDecoder(MeshoptDecoder);
+const g=await l.loadAsync('/src/assets/models/pov_gloves44.glb'); s.add(g.scene);
+g.scene.traverse(c=>{ if(c.isMesh){ c.frustumCulled=false; if(/cross|shape_pose/.test(c.name)) c.visible=false; if(c.material) console.log(c.name, c.material.type, !!c.material.map, c.material.color.getHexString()); }});
+const mixer=new THREE.AnimationMixer(g.scene);
+const cam=new THREE.PerspectiveCamera(60,400/300,0.1,500); cam.position.set(0,34,0); cam.lookAt(0,34,10);
+const clips=g.animations; let i=0;
+for(const c of clips.slice(0,8)){ mixer.stopAllAction(); const a=mixer.clipAction(c); a.play(); mixer.setTime(c.duration*0.5); g.scene.updateMatrixWorld(true);
+ const x=(i%4)*400, y=i<4?300:0; r.setViewport(x,y,400,300); r.setScissor(x,y,400,300); r.render(s,cam); i++; }
+window.__info=clips.map(c=>c.name); document.title='done';
+</script></body></html>

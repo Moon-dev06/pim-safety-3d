@@ -1,0 +1,11 @@
+<!doctype html><html><body><script type="module">
+import * as THREE from 'three';
+import { PovStage } from '/src/pov/Stage.js';
+import plateUrl from '/src/assets/photos/l1_story.jpg';
+const scene=new THREE.Scene(); const st=new PovStage(scene);
+const tex=await new THREE.TextureLoader().loadAsync(plateUrl);
+st.setPlate(tex,{hfov:90,horizon:0.433,eyeH:1.38});
+const pts={lline:[432,400],lline2:[455,350],rline:[636,385],rline2:[624,350],rcurb:[860,420],lcurb:[300,320],__:[0,0],cross_near:[520,346],cross_far:[520,336],island_tip:[578,338],island_end:[650,342],right_curb:[790,358],left_curb_j:[330,346],dash1:[433,412],dash2:[460,380],soi_edge:[20,372],B:[413,352],C:[692,338],A:[60,362],farleft:[250,340]};
+const out={}; for(const [k,[x,y]] of Object.entries(pts)){const p=st.imageToGround(x,y); out[k]=p?[+p.x.toFixed(2),+p.z.toFixed(2)]:null;}
+window.__o=JSON.stringify(out); document.title='done';
+</script></body></html>
