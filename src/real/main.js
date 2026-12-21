@@ -161,11 +161,16 @@ class Game {
 
   resize() {
     const w = window.innerWidth, h = window.innerHeight;
+    const aspect = w / h;
     this.renderer.setSize(w, h);
-    this.camera.aspect = w / h;
-    if (this.vmCam) { this.vmCam.aspect = w / h; this.vmCam.updateProjectionMatrix(); }
-    // จอแนวตั้ง/แคบ ให้มุมกว้างขึ้นเล็กน้อย
-    this.camera.fov = this.baseFov = w / h < 1.4 ? 82 : 72;
+    this.camera.aspect = aspect;
+    if (this.vmCam) { this.vmCam.aspect = aspect; this.vmCam.updateProjectionMatrix(); }
+
+    // คง horizontal FOV ของจออ้างอิง 16:9 (vertical 72°) ไม่ว่าจอจะสัดส่วนไหน
+    const REF_ASPECT = 16 / 9, REF_VFOV = 72;
+    const halfW = Math.tan(THREE.MathUtils.degToRad(REF_VFOV / 2)) * REF_ASPECT;
+    const vfov = 2 * THREE.MathUtils.radToDeg(Math.atan(halfW / aspect));
+    this.camera.fov = this.baseFov = THREE.MathUtils.clamp(vfov, 60, 95);
     this.camera.updateProjectionMatrix();
   }
 
